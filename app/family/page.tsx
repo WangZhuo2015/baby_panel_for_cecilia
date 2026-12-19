@@ -15,6 +15,8 @@ import { FeatureTourModal } from "@/components/ui/FeatureTourModal";
 import { PersonalTokenModal } from "@/components/user/PersonalTokenModal";
 import { AiUsageModal } from "@/components/mcp/AiUsageModal";
 import { APP_VERSION } from "@/lib/version";
+import { AdminResetPassword } from "@/components/user/AdminResetPassword";
+import { canResetMemberPassword } from "@/lib/growdesk/admin-reset";
 import { BabyAvatar } from "@/components/ui/BabyAvatar";
 
 export default function FamilyPage() {
@@ -395,13 +397,13 @@ export default function FamilyPage() {
       <h3 className="text-sm font-semibold text-text-secondary mb-3 px-1">当前家庭成员</h3>
       <div className="space-y-2.5 mb-6">
         {familyMembers.map((member) => (
-          <CuteCard key={member.id} className="p-3.5 flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-full bg-primary-soft text-primary font-bold flex items-center justify-center text-sm shadow-soft">
+          <CuteCard key={member.id} className="p-3.5 flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="w-10 h-10 shrink-0 rounded-full bg-primary-soft text-primary font-bold flex items-center justify-center text-sm shadow-soft">
                 {member.displayName.slice(0, 1)}
               </div>
-              <div>
-                <div className="flex items-center gap-1.5">
+              <div className="min-w-0 break-all">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-sm font-bold text-text-primary">
                     {member.displayName}
                   </span>
@@ -421,6 +423,9 @@ export default function FamilyPage() {
                 </span>
               </div>
             </div>
+            {canResetMemberPassword(familyMembers, family?.id, user?.id, member) && (
+              <AdminResetPassword key={user?.id} member={member} />
+            )}
           </CuteCard>
         ))}
       </div>
