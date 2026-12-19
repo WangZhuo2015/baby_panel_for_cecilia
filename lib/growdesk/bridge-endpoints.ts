@@ -1,3 +1,4 @@
+import { passwordLengthValid } from "./admin-reset";
 import {
   type ApiBaby,
   type BridgeFetch,
@@ -397,6 +398,43 @@ export function createIdentityEndpoints(deps: EndpointDependencies) {
           family: extended ? legacyFamily(family) : legacyFamilyResponse(legacyFamily(family)),
           members: members.map(member => mapMember(member, family.id, extended)),
         });
+      } catch (error) {
+        return bridgeErrorResponse(error);
+      }
+    },
+
+    async adminResetPassword(request: Request): Promise<Response> {
+      try {
+        if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
+        const csrf = deps.verifyCsrf(request);
+        if (csrf) return csrf;
+        const session = await deps.resolveSession(request);
+        if (!session) return json({ error: "登录已过期，请重新登录" }, 401);
+
+        const { targetUserId, newPassword } = await jsonObject(request);
+        if (typeof targetUserId !== "string" || !targetUserId || !passwordLengthValid(newPassword)) {
+          return json({ error: "请选择家庭成员，并输入 8–100 个字符的新密码" }, 400);
+        }
+        const selfReset = "请使用修改密码功能更改自己的密码";
+        if (targetUserId === session.user.id) return json({ error: selfReset }, 400);
+
+        const result = await deps.fetchApi<{ success: true }>("/api/v1/auth/password/admin-reset", {
+          method: "POST", accessToken: session.accessToken, body: { targetUserId, newPassword },
+        });
+        // Never reflect upstream validation details or submitted values.
+        if (!result.ok) {
+          const messages: Record<number, string> = {
+            400: result.error?.code === "BAD_REQUEST" ? selfReset : "请检查成员信息和新密码长度（8–100 个字符）",
+            401: "登录已过期，请重新登录",
+            403: "只有家庭管理员可以重置成员密码",
+            404: "未找到该家庭成员，请刷新成员列表",
+          };
+          return json({ error: messages[result.status] ?? "重置密码失败，请稍后重试", code: result.error?.code }, result.status);
+        }
+        if (result.status !== 200 || result.data?.success !== true) {
+          return json({ error: "未能确认密码重置结果" }, 502);
+        }
+        return json({ success: true });
       } catch (error) {
         return bridgeErrorResponse(error);
       }

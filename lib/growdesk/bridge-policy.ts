@@ -14,6 +14,7 @@ export const BRIDGED_METHODS: Readonly<Record<string, readonly string[]>> = {
   "/api/auth/login": ["POST"],
   "/api/auth/register": ["POST"],
   "/api/auth/logout": ["POST"],
+  "/api/auth/password/admin-reset": ["POST"],
   "/api/auth/me": ["GET"],
   "/api/baby": ["GET", "POST", "PUT"],
   "/api/baby/members": ["GET", "POST", "DELETE"],
