@@ -1,4 +1,5 @@
 "use client";
+import { FormulaLabelCard } from "./FormulaLabelCard";
 
 import { useNutritionFetch } from "@/lib/hooks/useNutritionFetch";
 
@@ -70,7 +71,7 @@ export function QuickFormulaManageModal({
       if (res.ok) {
         const data = await res.json();
         setFormulas(data.formulas || []);
-        setPresets(data.presets?.formulas || []);
+        setPresets([...(data.presets?.formulas || []), ...(data.presets?.formulaTemplates || [])]);
         // 如果当前没有任何活跃奶粉，默认引导到预置库
         const activeList = (data.formulas || []).filter((f: any) => f.isActive !== false);
         if (activeList.length === 0) {
@@ -553,6 +554,9 @@ export function QuickFormulaManageModal({
                   const alreadyAdded = activeFormulas.some(
                     (f) => f.name.trim().toLowerCase() === preset.name.trim().toLowerCase()
                   );
+                  if (preset.requiresLabel) {
+                    return <FormulaLabelCard key={preset.name} template={preset} added={alreadyAdded} onAdd={handleAddPreset} />;
+                  }
                   const isAdding = actionLoadingId === preset.name;
 
                   return (

@@ -15,7 +15,6 @@ import {
 import { CuteButton } from "@/components/ui/CuteButton";
 import { CuteInput } from "@/components/ui/CuteInput";
 import { CuteCard } from "@/components/ui/CuteCard";
-import { FormSection } from "@/components/ui/FormSection";
 import { SegmentControl } from "@/components/ui/SegmentControl";
 import { QuickAiButton } from "@/components/ui/QuickAiButton";
 import { VoiceConfirmEntry } from "@/components/ui/VoiceConfirmEntry";
@@ -308,7 +307,7 @@ export function SleepForm({
           <div className="flex items-center justify-between bg-white dark:bg-card px-3.5 py-2.5 rounded-2xl border border-primary/20 shadow-2xs">
             <div className="flex items-center gap-2">
               <span className="text-base">😴</span>
-              <span className="text-xs font-medium text-text-primary">接觉短睡、落地醒或作息疑问？</span>
+              <span className="text-xs font-medium text-text-primary">接觉、落地醒或作息疑问？</span>
             </div>
             <QuickAiButton
               contextType="sleep"
@@ -330,12 +329,12 @@ export function SleepForm({
           {isLiveSleeping ? (
             <div className="relative text-center py-1 space-y-3">
               {/* Header: Status badge & Sleep type switch */}
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-center gap-2 min-[380px]:justify-between">
                 <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/15 text-purple-200 text-xs font-medium backdrop-blur-md animate-pulse">
                   <Moon size={13} className="text-yellow-300" />
-                  宝宝正在香甜睡眠中...
+                  宝宝睡眠中
                 </div>
-                <div className="flex items-center bg-black/30 p-0.5 rounded-xl text-[11px] border border-white/10">
+                <div className="flex shrink-0 items-center bg-black/30 p-0.5 rounded-xl text-[11px] border border-white/10">
                   <button
                     type="button"
                     onClick={() => handleToggleLiveSleepType("night")}
@@ -402,7 +401,7 @@ export function SleepForm({
                   {/* Quick delta buttons */}
                   <div className="flex items-center gap-1.5">
                     <span className="text-[11px] text-purple-300 shrink-0">微调:</span>
-                    <div className="grid grid-cols-4 gap-1.5 flex-1">
+                    <div className="grid grid-cols-2 min-[380px]:grid-cols-4 gap-1.5 flex-1">
                       {[
                         { label: "提前30分", val: -30 },
                         { label: "提前15分", val: -15 },
@@ -422,12 +421,12 @@ export function SleepForm({
                   </div>
 
                   {/* Exact Time Input & Confirm */}
-                  <div className="flex items-center gap-2 pt-1 border-t border-white/10">
+                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/10">
                     <input
-                      type="time"
+                      type="time" aria-label="调整入睡时间"
                       value={liveEditTime}
                       onChange={(e) => setLiveEditTime(e.target.value)}
-                      className="bg-white/10 text-white border border-white/20 rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-yellow-300"
+                      className="col-span-2 w-full min-w-0 [color-scheme:dark] bg-white/10 text-white border border-white/20 rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-yellow-300"
                     />
                     <button
                       type="button"
@@ -530,18 +529,18 @@ export function SleepForm({
 
                 {/* Custom Time Picker Expandable */}
                 {isCustomTimeOpen && (
-                  <div className="mt-2.5 p-3 bg-black/40 backdrop-blur-md rounded-2xl border border-white/15 flex items-center gap-2">
+                  <div className="mt-2.5 p-3 bg-black/40 backdrop-blur-md rounded-2xl border border-white/15 grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2">
                     <span className="text-xs text-purple-200 shrink-0">入睡时间:</span>
                     <input
-                      type="time"
+                      type="time" aria-label="指定入睡时间"
                       value={customStartTime}
                       onChange={(e) => setCustomStartTime(e.target.value)}
-                      className="bg-white/10 text-white border border-white/20 rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-yellow-300"
+                      className="w-full min-w-0 [color-scheme:dark] bg-white/10 text-white border border-white/20 rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-yellow-300"
                     />
                     <button
                       type="button"
                       onClick={handleStartWithCustomTime}
-                      className="flex-1 py-1.5 rounded-xl bg-yellow-400 text-purple-950 font-bold text-xs hover:bg-yellow-300 transition-colors whitespace-nowrap btn-press"
+                      className="col-span-2 py-2.5 rounded-xl bg-yellow-400 text-purple-950 font-bold text-xs hover:bg-yellow-300 transition-colors whitespace-nowrap btn-press"
                     >
                       从该时刻开始计时
                     </button>
@@ -573,33 +572,33 @@ export function SleepForm({
           onChange={(v) => setSleepType(v as SleepType)}
         />
 
-        <div className="grid grid-cols-2 gap-3 pt-2">
-          <FormSection title="入睡时间">
-            <CuteInput
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,9rem),1fr))] gap-3 pt-2">
+          <div>
+            <CuteInput label="入睡时间"
               type="time"
               value={startTime}
               onChange={(e) => setStartTime(e.target.value)}
             />
-          </FormSection>
+          </div>
 
-          <FormSection title="醒来时间">
-            <CuteInput
+          <div>
+            <CuteInput label="醒来时间"
               type="time"
               value={endTime}
               onChange={(e) => setEndTime(e.target.value)}
             />
-          </FormSection>
+          </div>
         </div>
 
-        <FormSection title="入睡日期">
-          <CuteInput
+        <div>
+          <CuteInput label="入睡日期"
             type="date"
             value={date}
             onChange={(e) => setDate(e.target.value)}
           />
           {interval && interval.endDate !== date && <p>次日醒来 · {interval.endDate}</p>}
           {!interval && <p role="alert">请核对入睡和醒来时间，时长须大于零且不超过 20 小时。</p>}
-        </FormSection>
+        </div>
       </CuteCard>
 
       {/* 夜醒次数 (仅夜觉) */}
@@ -704,13 +703,13 @@ export function SleepForm({
           </div>
         </div>
 
-        <FormSection title="备注说明（可选）">
-          <CuteInput
+        <div>
+          <CuteInput label="备注说明（可选）"
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
             placeholder="如：哄睡顺畅 / 易惊醒 / 换了睡袋"
           />
-        </FormSection>
+        </div>
       </CuteCard>
 
       {/* Buttons */}

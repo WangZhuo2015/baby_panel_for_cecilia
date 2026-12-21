@@ -1,7 +1,6 @@
 "use client";
 
 import React from "react";
-import { useModelSettingsAccess } from "@/components/ui/modelSettingsAccess";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -62,7 +61,7 @@ const quickShortcuts: { type: RecordDrawerType; label: string; icon: any; color:
 
 export function DesktopSidebar() {
   const pathname = usePathname();
-  const showSettings = useModelSettingsAccess();
+  const showSettings = useBabyStore((state) => !state.authLoading && Boolean(state.user));
   const router = useRouter();
   const baby = useBabyStore((s) => s.baby);
   const age = baby ? calculateAge(baby.birthDate) : { label: "0月0天" };

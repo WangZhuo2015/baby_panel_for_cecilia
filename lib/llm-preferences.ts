@@ -396,3 +396,27 @@ export async function saveLlmPreference(
   }));
   return parseSelection(data);
 }
+
+/** Only the effort crosses the browser boundary. The model is resolved from the session owner's settings. */
+export async function chatEffortPreference(owner: string, accessToken?: string, body?: unknown) {
+  if (body !== undefined && (!isRecord(body) || Object.keys(body).join() !== "reasoningEffort" ||
+      (body.reasoningEffort !== null && !GPT_EFFORTS.some(value => value === body.reasoningEffort)))) {
+    throw new LlmPreferenceError(400, "invalid_effort", "请仅提交有效的聊天推理强度");
+  }
+  const active = await getFeatureLlmSelection(owner, "chat", accessToken) ?? getDefaultFeatureLlmSelection("chat");
+  if (active.source !== "api" || active.profileId !== OPENAI_OFFICIAL_PROFILE_ID) {
+    throw new LlmPreferenceError(409, "llm_effort_unavailable", "当前聊天模型不支持调整推理强度");
+  }
+  await validateLlmSelection(owner, active);
+  if (body === undefined) return { reasoningEffort: active.reasoningEffort ?? null };
+  const reasoningEffort = body.reasoningEffort as GptEffort | null;
+  const saved = usesSharedPreferences(accessToken)
+    ? parseSelection(requireData(await growdeskFetch<LlmSelection>("/api/v1/web/ai/preferences", {
+        method: "PUT", accessToken: requireSharedToken(accessToken), body: { feature: "chat", reasoningEffort },
+      })))
+    : await localStore().set(owner, { ...active, reasoningEffort }, true);
+  if (saved.feature !== "chat" || (saved.reasoningEffort ?? null) !== reasoningEffort) {
+    throw new LlmPreferenceError(409, "llm_effort_changed", "推理强度未保存，请刷新重试");
+  }
+  return { reasoningEffort };
+}

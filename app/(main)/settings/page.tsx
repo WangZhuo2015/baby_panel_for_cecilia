@@ -3,6 +3,7 @@
 import { useModelSettingsAccess } from "@/components/ui/modelSettingsAccess";
 import { useEffect } from "react";
 import { ChatGPTPlanControls } from "@/components/ui/ChatGPTPlanControls";
+import { ChatEffortSetting } from "@/components/ui/ChatEffortSetting";
 import { ThemeToggle } from "@/components/ui/ThemeToggle";
 import { useBabyStore } from "@/stores/useBabyStore";
 
@@ -47,6 +48,8 @@ export default function SettingsPage() {
           </div>
         </section>
       ) : null}
+
+      {!authLoading && user && !showSettings && <ChatEffortSetting key={user.id} userId={user.id} />}
 
       {showSettings && (
         <section id="ai-models" aria-labelledby="ai-models-title" className="scroll-mt-5 rounded-2xl border border-primary/15 bg-card p-4 shadow-soft sm:p-5">

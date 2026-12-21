@@ -1,4 +1,5 @@
 "use client";
+import { FormulaLabelCard } from "./FormulaLabelCard";
 import { LlmModelLabel } from "@/components/ui/LlmModelLabel";
 
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
@@ -111,7 +112,10 @@ function ScopedProductCatalogModal({ isOpen, onClose, babyId, onUpdated }: Produ
       if (generation !== readGeneration.current) return false;
       setFormulas(products.formulas || []);
       setSupplements(products.supplements || []);
-      setPresets(products.presets || { formulas: [], supplements: [] });
+      setPresets({
+        formulas: [...(products.presets?.formulas || []), ...(products.presets?.formulaTemplates || [])],
+        supplements: products.presets?.supplements || [],
+      });
       setSchedules(plans.schedules || []);
       return true;
     } catch (e) {
@@ -743,7 +747,10 @@ function ScopedProductCatalogModal({ isOpen, onClose, babyId, onUpdated }: Produ
 
                 {/* 预置列表 */}
                 <div className="grid grid-cols-1 gap-1.5 pr-0.5">
-                  {filteredPresetFormulas.map((p, idx) => (
+                  {filteredPresetFormulas.map((p, idx) => p.requiresLabel ? (
+                    <FormulaLabelCard key={p.name} template={p} onAdd={handleImportPresetFormula}
+                      added={formulas.some((f) => f.isActive !== false && f.name === p.name)} />
+                  ) : (
                     <div
                       key={idx}
                       className="flex items-center justify-between p-2.5 rounded-2xl bg-white dark:bg-[#251D25] hover:bg-primary-light/30 border border-gray-200/80 dark:border-gray-800 transition-colors shadow-2xs"

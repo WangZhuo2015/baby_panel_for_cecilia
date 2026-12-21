@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireAuth, requireBaby, getActiveBaby } from "@/lib/api-helpers";
 import { prisma } from "@/lib/prisma";
-import { PRESET_FORMULA_PRODUCTS, PRESET_SUPPLEMENT_PRODUCTS } from "@/lib/nutrition/presets";
+import { hasMissingFormulaLabel, FORMULA_LABEL_TEMPLATES, PRESET_FORMULA_PRODUCTS, PRESET_SUPPLEMENT_PRODUCTS } from "@/lib/nutrition/presets";
 import type { FormulaProduct, SupplementProduct, NutrientsMap } from "@/types/nutrition";
 import { GROWDESK_CONFIG } from "@/lib/config";
 import { resolveBffSession } from "@/lib/growdesk/session";
@@ -66,6 +66,7 @@ export async function GET(request: Request) {
           supplements: [],
           presets: {
             formulas: PRESET_FORMULA_PRODUCTS,
+            formulaTemplates: FORMULA_LABEL_TEMPLATES,
             supplements: PRESET_SUPPLEMENT_PRODUCTS,
           },
         });
@@ -137,6 +138,7 @@ export async function GET(request: Request) {
         supplements,
         presets: {
           formulas: PRESET_FORMULA_PRODUCTS,
+          formulaTemplates: FORMULA_LABEL_TEMPLATES,
           supplements: PRESET_SUPPLEMENT_PRODUCTS,
         },
       });
@@ -155,6 +157,7 @@ export async function GET(request: Request) {
         supplements: [],
         presets: {
           formulas: PRESET_FORMULA_PRODUCTS,
+          formulaTemplates: FORMULA_LABEL_TEMPLATES,
           supplements: PRESET_SUPPLEMENT_PRODUCTS,
         },
       });
@@ -217,6 +220,7 @@ export async function GET(request: Request) {
       supplements,
       presets: {
         formulas: PRESET_FORMULA_PRODUCTS,
+        formulaTemplates: FORMULA_LABEL_TEMPLATES,
         supplements: PRESET_SUPPLEMENT_PRODUCTS,
       },
     });
@@ -254,6 +258,9 @@ export async function POST(request: Request) {
       const { type = "formula" } = body;
 
       if (type === "formula") {
+        if (hasMissingFormulaLabel(body)) {
+          return NextResponse.json({ error: "请按罐身填写每平勺克重与加水量" }, { status: 400 });
+        }
         let payload: Record<string, unknown>;
         try {
           payload = toGrowDeskFormulaCreatePayload(body);
@@ -371,6 +378,9 @@ export async function POST(request: Request) {
     const { type = "formula" } = body;
 
     if (type === "formula") {
+      if (hasMissingFormulaLabel(body)) {
+        return NextResponse.json({ error: "请按罐身填写每平勺克重与加水量" }, { status: 400 });
+      }
       const {
         name,
         brand,
