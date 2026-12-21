@@ -28,8 +28,14 @@ export default function MainLayout({
   const scope = useBabyStore(recordScopeKey);
   const pathname = usePathname();
   const user = useBabyStore((s) => s.user);
+  const fetchUser = useBabyStore((s) => s.fetchUser);
   const fetchBaby = useBabyStore((s) => s.fetchBaby);
   const hideNav = hideNavRoutes.includes(pathname);
+
+  // Direct loads such as /books and /food/library do not pass through the home page.
+  useEffect(() => {
+    void fetchUser();
+  }, [fetchUser]);
 
   useEffect(() => {
     if (user && !useBabyStore.getState().baby) fetchBaby();
