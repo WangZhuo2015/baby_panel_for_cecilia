@@ -1,3 +1,4 @@
+import { denyModelOverrides } from "@/lib/llm-access";
 import { llmFetch } from "@/lib/llm-provenance";
 import { llmRoute } from "@/lib/llm-route";
 import { NextResponse } from "next/server";
@@ -37,6 +38,8 @@ async function handlePOST(request: Request) {
 
     try {
       const formData = await request.formData();
+      const override = denyModelOverrides(formData);
+      if (override) return override;
       const file = (formData.get("image") || formData.get("file")) as File | null;
       if (!(file instanceof File) || file.size === 0 || file.size > 20 * 1024 * 1024) {
         return NextResponse.json({ error: "请选择不超过 20 MB 的测量记录照片" }, { status: 400 });
@@ -183,6 +186,8 @@ async function handlePOST(request: Request) {
   if (contentType.includes("multipart/form-data")) {
     try {
       const formData = await request.formData();
+      const override = denyModelOverrides(formData);
+      if (override) return override;
       const file = formData.get("image");
       if (!(file instanceof File) || file.size === 0) {
         return NextResponse.json(

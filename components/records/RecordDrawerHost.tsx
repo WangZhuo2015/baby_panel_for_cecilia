@@ -1,4 +1,6 @@
 "use client";
+import { QueuedRecordError } from "@/lib/outbox";
+import { clearNursingTimer, recordScopeKey } from "@/lib/record-scope";
 
 import React, { useState, useEffect, useCallback } from "react";
 import { X, Droplets, Moon, Wind, UtensilsCrossed, TrendingUp } from "lucide-react";
@@ -28,6 +30,7 @@ export const RecordDrawerHost: React.FC = () => {
   const [drawerType, setDrawerType] = useState<RecordDrawerType>("feeding");
   const [customTitle, setCustomTitle] = useState<string | undefined>(undefined);
   const [initialData, setInitialData] = useState<any>(undefined);
+  const scope = useBabyStore(recordScopeKey);
   const [saving, setSaving] = useState(false);
 
   const baby = useBabyStore((s) => s.baby);
@@ -85,10 +88,12 @@ export const RecordDrawerHost: React.FC = () => {
     setSaving(true);
     try {
       await addFeedingRecord(data);
+      clearNursingTimer(scope, data.type);
       await refreshAll();
       showToast("喂养记录已保存 ✨");
       handleClose();
     } catch (err: any) {
+      if (err instanceof QueuedRecordError) { clearNursingTimer(scope, data.type); handleClose(); }
       showToast(err?.message || "保存失败，请重试");
     } finally {
       setSaving(false);
@@ -104,6 +109,7 @@ export const RecordDrawerHost: React.FC = () => {
       showToast("睡眠记录已保存 🌙");
       handleClose();
     } catch (err: any) {
+      if (err instanceof QueuedRecordError) handleClose();
       showToast(err?.message || "保存失败，请重试");
     } finally {
       setSaving(false);
@@ -119,6 +125,7 @@ export const RecordDrawerHost: React.FC = () => {
       showToast("尿布记录已保存 ✨");
       handleClose();
     } catch (err: any) {
+      if (err instanceof QueuedRecordError) handleClose();
       showToast(err?.message || "保存失败，请重试");
     } finally {
       setSaving(false);
@@ -134,6 +141,7 @@ export const RecordDrawerHost: React.FC = () => {
       showToast("辅食记录已保存 🥣");
       handleClose();
     } catch (err: any) {
+      if (err instanceof QueuedRecordError) handleClose();
       showToast(err?.message || "保存失败，请重试");
     } finally {
       setSaving(false);
@@ -158,6 +166,7 @@ export const RecordDrawerHost: React.FC = () => {
       showToast("生长记录已保存 📈");
       handleClose();
     } catch (err: any) {
+      if (err instanceof QueuedRecordError) handleClose();
       showToast(err?.message || "保存失败，请重试");
     } finally {
       setSaving(false);

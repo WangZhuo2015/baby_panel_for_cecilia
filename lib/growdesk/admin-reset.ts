@@ -1,10 +1,14 @@
 import type { FamilyMember } from "@/types";
 
+export function isProtectedPasswordOwner(username: string | undefined) {
+  return username === "wangzhuo";
+}
+
 export function canResetMemberPassword(
   members: FamilyMember[], familyId: string | undefined, actorId: string | undefined, target: FamilyMember,
 ) {
   return Boolean(familyId && actorId && target.userId && target.userId !== actorId &&
-    target.familyId === familyId && members.some(member =>
+    target.familyId === familyId && !isProtectedPasswordOwner(target.username) && members.some(member =>
       member.familyId === familyId && member.userId === actorId && member.role === "admin"));
 }
 

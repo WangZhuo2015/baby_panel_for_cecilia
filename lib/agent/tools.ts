@@ -1,3 +1,6 @@
+import { latestRecordOnDate, requireWriteData } from "@/lib/growdesk/record-route-helpers";
+import { pathId } from "@/lib/growdesk/bridge-protocol";
+import { saveCloudRecord } from "@/lib/agent/tools/cloud-write";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { Type } from "@earendil-works/pi-ai";
 import { prisma } from "@/lib/prisma";
@@ -33,7 +36,7 @@ import {
   getActivitiesData,
   getVaccinesData,
 } from "@/lib/growdesk/knowledge";
-import { fetchLegacyRecordList, familyDayBounds } from "@/lib/growdesk/record-list";
+import { fetchLegacyRecordList, familyDayBounds, sleepMinutesInDay } from "@/lib/growdesk/record-list";
 import { fromGrowDeskFeedingRecord, type GrowDeskFeedingRecord } from "@/lib/growdesk/feeding-compat";
 import { fromGrowDeskSleepRecord, type GrowDeskSleepRecord } from "@/lib/growdesk/sleep-compat";
 import { fromGrowDeskDiaperRecord, type GrowDeskDiaperRecord } from "@/lib/growdesk/diaper-compat";
@@ -107,18 +110,11 @@ export function createBabyPanelTools(ctx: BabyToolContext): AgentTool[] {
             familyDayBounds(growdeskFetch, ctx.accessToken, babyId, date),
           ]);
           const feedingRecords = feedingRaw.map(fromGrowDeskFeedingRecord);
-          const sleepRecords = sleepRaw.map(fromGrowDeskSleepRecord);
           const diaperRecords = diaperRaw.map(fromGrowDeskDiaperRecord);
           const foodRecords = foodRaw.map(fromGrowDeskFoodRecord);
 
           const totalFeedingMl = feedingRecords.reduce((sum, r) => sum + getFeedingEffectiveMl(r), 0);
-          const totalSleepMinutes = sleepRecords.reduce((sum, r) => {
-            const start = new Date(r.startTime || "").getTime();
-            const end = new Date(r.endTime || "").getTime();
-            if (end > start) return sum + Math.round((end - start) / 60000);
-            return sum;
-          }, 0);
-
+          const totalSleepMinutes = sleepMinutesInDay(sleepRaw, bounds);
           const summary = {
             date,
             totalFeedingMl,
@@ -128,7 +124,7 @@ export function createBabyPanelTools(ctx: BabyToolContext): AgentTool[] {
           };
           return ok(JSON.stringify(summary, null, 2));
         } catch {
-          // Fallback if growdeskFetch fails
+          fail("无法取得完整日汇总，请稍后重试");
         }
       }
 
@@ -264,20 +260,7 @@ export function createBabyPanelTools(ctx: BabyToolContext): AgentTool[] {
           items,
         });
 
-        let newId = `medical_${Date.now()}`;
-        if (ctx.accessToken) {
-          try {
-            const res = await growdeskFetch<{ id: string }>(
-              `/api/v1/babies/${babyId}/medical-reports`,
-              {
-                method: "POST",
-                accessToken: ctx.accessToken,
-                body: payload,
-              }
-            );
-            if (res.data?.id) newId = res.data.id;
-          } catch {}
-        }
+        const newId = await saveCloudRecord(ctx, "medical-reports", payload);
         return ok(`已保存化验单「${title}」`, { id: newId });
       }
 
@@ -977,44 +960,15 @@ export function createBabyPanelTools(ctx: BabyToolContext): AgentTool[] {
       const date = typeof params.date === "string" && isValidDateStr(params.date) ? params.date : undefined;
 
       if (GROWDESK_CONFIG.enabled) {
-        if (!targetId && date && ctx.accessToken) {
-          try {
-            if (type === "growth") {
-              const res = await growdeskFetch<any[]>(`/api/v1/babies/${babyId}/growth-measurements`, { accessToken: ctx.accessToken });
-              const list = Array.isArray(res.data) ? res.data : (res.data as any)?.data || [];
-              const found = list.find((r: any) => r.measurementDate?.slice(0, 10) === date || r.date === date);
-              if (found) targetId = found.id;
-            } else if (type === "medical_report") {
-              const res = await growdeskFetch<any[]>(`/api/v1/babies/${babyId}/medical-reports`, { accessToken: ctx.accessToken });
-              const list = Array.isArray(res.data) ? res.data : (res.data as any)?.data || [];
-              const found = list.find((r: any) => r.reportDate?.slice(0, 10) === date || r.date === date);
-              if (found) targetId = found.id;
-            } else {
-              const res = await growdeskFetch<any[]>(`/api/v1/babies/${babyId}/records/${type}?limit=50`, { accessToken: ctx.accessToken });
-              const list = Array.isArray(res.data) ? res.data : (res.data as any)?.data || [];
-              const found = list.find((r: any) => (r.occurredAt || r.startTime || r.date)?.slice(0, 10) === date);
-              if (found) targetId = found.id;
-            }
-          } catch {}
-        }
-
-        if (!targetId) {
-          fail(`未找到指定的 ${type} 记录，请确认记录 ID 或具体日期`);
-        }
-
-        if (ctx.accessToken) {
-          try {
-            const endpoint = type === "medical_report"
-              ? `/api/v1/babies/${babyId}/medical-reports/${targetId}`
-              : type === "growth"
-                ? `/api/v1/babies/${babyId}/growth-measurements/${targetId}`
-                : `/api/v1/babies/${babyId}/records/${type}/${targetId}`;
-            await growdeskFetch(endpoint, {
-              method: "DELETE",
-              accessToken: ctx.accessToken,
-            });
-          } catch {}
-        }
+        if (!ctx.accessToken) fail("云端会话不可用，记录未删除");
+        const observed = !targetId && date ? await latestRecordOnDate(growdeskFetch, ctx.accessToken, babyId, type, date) : undefined;
+        targetId ||= observed?.id ?? "";
+        if (!targetId) fail("未找到指定记录，请核对记录 ID 或具体日期");
+        const receipt = requireWriteData(await growdeskFetch<{ deletedId: string }>(
+          `/api/v1/babies/${pathId(babyId)}/record-snapshots/${pathId(type)}/${pathId(targetId)}`,
+          { method: "DELETE", accessToken: ctx.accessToken, body: observed ? { baseVersion: observed.version } : {} },
+        ), "未能确认删除记录");
+        if (receipt.deletedId !== targetId) fail("未收到对应记录的删除回执，请刷新核对");
         return ok(`已成功删除该条 ${type} 记录`, { id: targetId });
       }
 

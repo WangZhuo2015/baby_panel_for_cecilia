@@ -95,7 +95,7 @@ const TOOL_PROTOCOL = `
    - diaper: { "type": "pee"|"poop"|"both", "poopColor"?: "yellow"|"green"|"brown"|"other", "poopConsistency"?: "soft"|"watery"|"hard"|"seedy", "time"?: "HH:mm" }
    - food: { "foods": string[], "portion"?: "little"|"half"|"most"|"all", "acceptance"?: 1-5, "babyState"?: "happy"|"neutral"|"rejected", "hasAbnormal"?: boolean, "time"?: "HH:mm" }
    - growth: { "weightKg"?: number, "heightCm"?: number, "headCircumferenceCm"?: number, "date"?: "YYYY-MM-DD" }
-   - vaccine: { "vaccineId"?: string, "doseNumber"?: number, "date"?: "YYYY-MM-DD" }
+   - vaccine: 仅在明确已接种时使用 { "name": string, "vaccineId"?: string, "doseNumber"?: number, "recordStatus": "completed", "completedDate": "YYYY-MM-DD" }
    - medical_report: { "hospital"?: string, "date"?: "YYYY-MM-DD", "indicators"?: Array<{ name: string, value: string, unit?: string, flag?: string, refRange?: string }> }
 
    **卡片与追问的完美配合**：

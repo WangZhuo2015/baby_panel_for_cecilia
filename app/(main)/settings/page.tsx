@@ -1,17 +1,18 @@
 "use client";
 
+import { useModelSettingsAccess } from "@/components/ui/modelSettingsAccess";
 import { useEffect } from "react";
 import { ChatGPTPlanControls } from "@/components/ui/ChatGPTPlanControls";
 import { ThemeToggle } from "@/components/ui/ThemeToggle";
 import { useBabyStore } from "@/stores/useBabyStore";
 
 const settingsLinks = [
-  { href: "/family", label: "家庭成员", description: "管理家庭成员与共享" },
+  { href: "/family", label: "家庭管理", description: "创建或切换家庭，管理成员与宝宝授权" },
   { href: "/notifications", label: "通知", description: "查看提醒与通知记录" },
-  { href: "/family/passport", label: "家庭 Passport", description: "管理语音设备与连接授权" },
 ];
 
 export default function SettingsPage() {
+  const showSettings = useModelSettingsAccess();
   const user = useBabyStore((state) => state.user);
   const authLoading = useBabyStore((state) => state.authLoading);
   const fetchUser = useBabyStore((state) => state.fetchUser);
@@ -39,25 +40,24 @@ export default function SettingsPage() {
         </p>
       ) : !user ? (
         <section aria-label="登录提示" className="mb-5 rounded-2xl border border-amber-300/70 bg-amber-50 p-4 text-sm text-amber-950 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-100">
-          <h2 className="font-semibold">登录后管理 AI 模型设置</h2>
-          <p className="mt-1">模型偏好按当前账号保存。登录后即可连接 ChatGPT 并编辑各项 AI 功能。</p>
+          <h2 className="font-semibold">请先登录</h2>
           <div className="mt-3 flex flex-wrap gap-3">
             <a href="/login" className="rounded-lg bg-primary px-3 py-2 font-semibold text-white">登录</a>
             <a href="/register" className="rounded-lg border border-primary/25 px-3 py-2 font-semibold text-primary">注册账号</a>
           </div>
         </section>
-      ) : (
-        <p role="status" className="mb-5 text-xs text-text-muted">模型偏好会保存到当前账号。</p>
-      )}
+      ) : null}
 
-      <section id="ai-models" aria-labelledby="ai-models-title" className="scroll-mt-5 rounded-2xl border border-primary/15 bg-card p-4 shadow-soft sm:p-5">
-        <div className="mb-4">
-          <p className="text-xs font-semibold text-primary">模型与账号</p>
-          <h2 id="ai-models-title" className="mt-1 text-lg font-bold text-text-primary">AI 模型设置</h2>
-          <p className="mt-1 text-sm text-text-secondary">聊天模型、ChatGPT 账号和各项 AI 功能都在这里配置。</p>
-        </div>
-        <ChatGPTPlanControls disabled={authLoading || !user} />
-      </section>
+      {showSettings && (
+        <section id="ai-models" aria-labelledby="ai-models-title" className="scroll-mt-5 rounded-2xl border border-primary/15 bg-card p-4 shadow-soft sm:p-5">
+          <div className="mb-4">
+            <p className="text-xs font-semibold text-primary">模型与账号</p>
+            <h2 id="ai-models-title" className="mt-1 text-lg font-bold text-text-primary">AI 模型设置</h2>
+            <p className="mt-1 text-sm text-text-secondary">聊天模型、ChatGPT 账号和各项 AI 功能都在这里配置。</p>
+          </div>
+          <ChatGPTPlanControls disabled={false} />
+        </section>
+      )}
 
       <section aria-label="其他设置入口" className="mt-5 rounded-2xl border border-primary/15 bg-card p-4 shadow-soft sm:p-5">
         <h2 className="text-base font-bold text-text-primary">家庭与通知</h2>

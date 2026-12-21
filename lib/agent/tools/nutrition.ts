@@ -1,7 +1,15 @@
+import { fetchCompleteList } from "@/lib/growdesk/paged-list";
+import { requireData } from "@/lib/growdesk/bridge-protocol";
+import { fromGrowDeskFeedingRecord, type GrowDeskFeedingRecord } from "@/lib/growdesk/feeding-compat";
+import { fromGrowDeskFoodRecord, type GrowDeskFoodRecord } from "@/lib/growdesk/food-compat";
+import { extractSupplementStateFromFoodPlan, fromGrowDeskFormulaProduct, fromGrowDeskSupplementRecordEnriched, type GrowDeskFormulaProduct, type GrowDeskSupplementRecord } from "@/lib/growdesk/nutrition-compat";
+import { saveCloudRecord } from "@/lib/agent/tools/cloud-write";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { Type } from "@earendil-works/pi-ai";
 import { prisma } from "@/lib/prisma";
-import { getLocalDateStr, isValidDateStr } from "@/lib/date";
+import { supplementFields } from "@/lib/records/tool-input";
+import { positiveDose, checkedProducts } from "@/lib/growdesk/nutrition-validation";
+import { getLocalDateStr, isValidDateStr, getLocalDayUtcRange, localTimeToUtcIso, addDays } from "@/lib/date";
 import { calculateAgeDetail } from "@/lib/age";
 import type { Baby } from "@/generated/prisma/client";
 import {
@@ -15,7 +23,7 @@ import type { FormulaProduct, SupplementProduct } from "@/types/nutrition";
 import { GROWDESK_CONFIG } from "@/lib/config";
 import { growdeskFetch } from "@/lib/growdesk/client";
 import { toGrowDeskSupplementCreatePayload } from "@/lib/growdesk/supplement-compat";
-import { fromGrowDeskSupplementProduct, normalizeNutrients, type GrowDeskSupplementProduct } from "@/lib/growdesk/nutrition-compat";
+import { formatSupplementAmount, fromGrowDeskSupplementProduct, normalizeNutrients, type GrowDeskSupplementProduct } from "@/lib/growdesk/nutrition-compat";
 
 export function makeNutritionTools(ctx: {
   userId: string;
@@ -25,6 +33,23 @@ export function makeNutritionTools(ctx: {
 }): AgentTool[] {
   const babyId = ctx.baby.id;
   const familyId = ctx.familyId || ctx.baby.familyId;
+
+  async function cloudProducts(token: string) {
+    const base = `/api/v1/families/${familyId}/nutrition`;
+    const [formulas, supplements, plan] = await Promise.all([
+      fetchCompleteList<GrowDeskFormulaProduct>(growdeskFetch, token, `${base}/products?includeArchived=true`),
+      fetchCompleteList<GrowDeskSupplementProduct>(growdeskFetch, token, `${base}/supplement-products?includeArchived=true`),
+      growdeskFetch<{ babyId: string; planData?: unknown }>(`/api/v1/babies/${babyId}/food-plan`, { accessToken: token }).then(requireData),
+    ]);
+    if (plan.babyId !== babyId) fail("营养计划与宝宝不一致");
+    const state = extractSupplementStateFromFoodPlan(plan.planData);
+    return {
+      formulas: checkedProducts(formulas, familyId).map(row => fromGrowDeskFormulaProduct(row, {
+        defaultFormulaId: state.defaultFormulaId, customNutrients: state.customFormulaNutrients?.[row.id],
+      })),
+      supplements: checkedProducts(supplements, familyId).map(fromGrowDeskSupplementProduct),
+    };
+  }
 
   const getBabyAgeMonths = () => {
     return ctx.baby.birthDate ? calculateAgeDetail(ctx.baby.birthDate).months : 6;
@@ -39,6 +64,7 @@ export function makeNutritionTools(ctx: {
       name: Type.String({
         description: "补剂名称或关键词，如'维生素D3'、'星鲨'、'伊可新AD'、'液体钙'、'铁滴剂'、'DHA'等",
       }),
+      unitName: Type.Optional(Type.String({ description: "按家长提供的单位，例如滴、粒或 ml" })),
       dose: Type.Optional(Type.Number({ description: "服用剂量数值（如 1 粒、2 滴、5 ml、1 包），默认 1.0" })),
       date: Type.Optional(Type.String({ description: "打卡日期 YYYY-MM-DD，默认今天" })),
       time: Type.Optional(Type.String({ description: "服用时间 HH:mm，默认当前时间" })),
@@ -53,52 +79,27 @@ export function makeNutritionTools(ctx: {
       const rawName = String(params.name || "").trim();
       if (!rawName) fail("请输入要打卡的补剂名称");
 
-      const dose = typeof params.dose === "number" && params.dose > 0 ? params.dose : 1.0;
+      const { dose, date: recordDate, time: recordTime } = supplementFields(params);
+      const unitName = typeof params.unitName === "string" ? params.unitName.trim() : "次";
       const notes = typeof params.notes === "string" ? params.notes.trim() : undefined;
       const forceOverride = Boolean(params.forceOverride);
-      const recordDate =
-        typeof params.date === "string" && isValidDateStr(params.date)
-          ? params.date
-          : getLocalDateStr();
-      const now = new Date();
-      let recordTime = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
-      if (typeof params.time === "string" && TIME_RE.test(params.time.trim())) {
-        recordTime = params.time.trim();
-      }
 
       if (GROWDESK_CONFIG.enabled) {
         const payload = toGrowDeskSupplementCreatePayload({
-          babyId,
-          productName: rawName,
-          supplementType: rawName,
-          dosage: dose,
-          unit: "次",
-          occurredAt: `${recordDate}T${recordTime}:00.000Z`,
+          supplementName: rawName,
+          amount: formatSupplementAmount(dose, unitName),
+          occurredAt: localTimeToUtcIso(recordTime, recordDate),
           notes: notes || null,
         });
 
-        let newId = `supp_${Date.now()}`;
-        if (ctx.accessToken) {
-          try {
-            const res = await growdeskFetch<{ id: string }>(
-              `/api/v1/babies/${babyId}/records/supplement`,
-              {
-                method: "POST",
-                accessToken: ctx.accessToken,
-                body: payload,
-              }
-            );
-            if (res.data?.id) newId = res.data.id;
-          } catch {}
-        }
-
+        const newId = await saveCloudRecord(ctx, "records/supplement", payload);
         return ok(
-          `✅ 成功记录补剂打卡：【${rawName}】${dose}次 (时间: ${recordDate} ${recordTime}) ✨`,
+          `✅ 成功记录补剂打卡：【${rawName}】${dose}${unitName} (时间: ${recordDate} ${recordTime}) ✨`,
           {
             id: newId,
             productName: rawName,
             dose,
-            unitName: "次",
+            unitName,
             date: recordDate,
             time: recordTime,
           }
@@ -189,6 +190,7 @@ export function makeNutritionTools(ctx: {
         });
       }
 
+      if (params.unitName && unitName !== product.unitName) fail("补剂单位与档案不一致，请先核对");
       // 3. Check for conflict / overdose
       const [todaySupplements, todayFeedings, todayFoodLogs, allFamilyFormulas, allFamilySupplements] =
         await Promise.all([
@@ -200,8 +202,8 @@ export function makeNutritionTools(ctx: {
             where: {
               babyId,
               timestamp: {
-                gte: `${recordDate}T00:00:00.000Z`,
-                lte: `${recordDate}T23:59:59.999Z`,
+                gte: getLocalDayUtcRange(recordDate).start,
+                lt: getLocalDayUtcRange(recordDate).end,
               },
             },
           }),
@@ -321,7 +323,7 @@ export function makeNutritionTools(ctx: {
       const brand = String(params.brand || name).trim() || name;
       const dosageForm = String(params.dosageForm || "drops").trim();
       const unitName = String(params.unitName || "滴").trim() || "滴";
-      const defaultDose = typeof params.defaultDose === "number" && Number.isFinite(params.defaultDose) && params.defaultDose > 0 ? params.defaultDose : 1;
+      const defaultDose = params.defaultDose === undefined ? 1 : positiveDose(params.defaultDose);
       const notes = typeof params.notes === "string" && params.notes.trim() ? params.notes.trim() : null;
       const nutrients = normalizeNutrients(params.nutrients);
 
@@ -368,32 +370,55 @@ export function makeNutritionTools(ctx: {
     }),
     execute: async (_id, raw) => {
       const params = raw as Params;
-      const date =
-        typeof params.date === "string" && isValidDateStr(params.date)
-          ? params.date
-          : getLocalDateStr();
+      if (params.date !== undefined && (typeof params.date !== "string" || !isValidDateStr(params.date))) fail("查询日期无效");
+      if (params.days !== undefined && !Number.isInteger(params.days)) fail("查询天数无效");
+      const date = typeof params.date === "string" ? params.date : getLocalDateStr();
       const days = typeof params.days === "number" ? Math.min(30, Math.max(1, params.days)) : 1;
       const ageMonths = getBabyAgeMonths();
 
       if (GROWDESK_CONFIG.enabled) {
-        return ok(
-          JSON.stringify(
-            {
-              date,
-              ageMonths,
-              totalFeedingMl: 0,
-              formulaMl: 0,
-              breastMl: 0,
-              supplementCount: 0,
-              foodCount: 0,
-              foodsTried: [],
-              coreMetrics: {},
-              alerts: [],
-            },
-            null,
-            2
-          )
-        );
+        const token = ctx.accessToken;
+        if (!token) fail("云端会话不可用");
+        const base = `/api/v1/babies/${babyId}/records`;
+        const [catalog, feeds, supplements, foods] = await Promise.all([
+          cloudProducts(token),
+          fetchCompleteList<GrowDeskFeedingRecord>(growdeskFetch, token, `${base}/feeding`),
+          fetchCompleteList<GrowDeskSupplementRecord>(growdeskFetch, token, `${base}/supplement`),
+          fetchCompleteList<GrowDeskFoodRecord>(growdeskFetch, token, `${base}/food`),
+        ]);
+        for (const row of [...feeds, ...supplements, ...foods]) {
+          if (row.babyId !== babyId || row.familyId !== familyId) fail("营养记录与当前家庭或宝宝不一致");
+        }
+        const products = [...catalog.supplements, ...PRESET_SUPPLEMENT_PRODUCTS.map((p, i) => ({
+          ...p, familyId, id: "preset_" + i,
+        }))];
+        const common = {
+          babyAgeMonths: ageMonths,
+          formulaProductsMap: Object.fromEntries(catalog.formulas.map(p => [p.id, p])),
+          supplementProductsMap: Object.fromEntries(products.map(p => [p.id, p])),
+        };
+        const feedings = feeds.map(fromGrowDeskFeedingRecord);
+        const doses = supplements.map(row => fromGrowDeskSupplementRecordEnriched(row, products));
+        const logs = foods.map(raw => {
+          const food = fromGrowDeskFoodRecord(raw);
+          return {
+            id: food.id, date: food.date, time: food.time || "12:00", foods: raw.foodItemIds,
+            portion: food.portion || "most", acceptance: food.acceptance ?? 5, babyState: food.babyState || "normal",
+          };
+        });
+        const dailyDataList = Array.from({ length: days }, (_, i) => {
+          const day = addDays(date, i + 1 - days);
+          const { start, end } = getLocalDayUtcRange(day);
+          return {
+            date: day,
+            feedings: feedings.filter(f => f.timestamp >= start && f.timestamp < end),
+            supplements: doses.filter(s => s.date === day),
+            foodLogs: logs.filter(f => f.date === day),
+          };
+        });
+        const result = days === 1 ? calculateDailyNutrition({ ...common, ...dailyDataList[0] })
+          : calculateMultiDayNutritionTrend({ ...common, dailyDataList });
+        return ok(JSON.stringify(result));
       }
 
       const [formulas, supplements] = await Promise.all([
@@ -421,8 +446,8 @@ export function makeNutritionTools(ctx: {
             where: {
               babyId,
               timestamp: {
-                gte: `${date}T00:00:00.000Z`,
-                lte: `${date}T23:59:59.999Z`,
+                gte: getLocalDayUtcRange(date).start,
+                lt: getLocalDayUtcRange(date).end,
               },
             },
           }),
@@ -492,8 +517,8 @@ export function makeNutritionTools(ctx: {
             where: {
               babyId,
               timestamp: {
-                gte: `${dStr}T00:00:00.000Z`,
-                lte: `${dStr}T23:59:59.999Z`,
+                gte: getLocalDayUtcRange(dStr).start,
+                lt: getLocalDayUtcRange(dStr).end,
               },
             },
           }),
@@ -555,18 +580,14 @@ export function makeNutritionTools(ctx: {
       const type = typeof params.type === "string" ? params.type : "all";
 
       if (GROWDESK_CONFIG.enabled) {
-        return ok(
-          JSON.stringify(
-            {
-              activeFormulas: [],
-              allFormulas: [],
-              activeSupplements: [],
-              allSupplements: [],
-            },
-            null,
-            2
-          )
-        );
+        if (!ctx.accessToken) fail("云端会话不可用");
+        const catalog = await cloudProducts(ctx.accessToken);
+        const allFormulas = type === "supplement" ? [] : catalog.formulas;
+        const allSupplements = type === "formula" ? [] : catalog.supplements;
+        return ok(JSON.stringify({
+          activeFormulas: allFormulas.filter(p => p.isActive), allFormulas,
+          activeSupplements: allSupplements.filter(p => p.isActive), allSupplements,
+        }));
       }
 
       const [formulas, supplements] = await Promise.all([

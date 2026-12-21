@@ -54,6 +54,8 @@
   - 采用标准输入输出（Stdio）与本地客户端（如 Claude Desktop）通讯；
   - 内部**不直连 Prisma/SQLite**，而是通过 `fetch(BASE_URL + pathname)` 调用 Web 路由（`/api/...`）；
   - 支持环境变量 `BABY_PANEL_TOKEN`、`BABY_PANEL_USER_ID`，以及 `MCP_ALLOW_STATIC_USER=1`。
+  - 四个用药工具通过 OAuth 保护的 `/mcp` 转发。将 `BABY_PANEL_URL` 设为面板地址，在 `BABY_PANEL_TOKEN` 填写该面板为当前家长与宝宝发放的 OAuth MCP 访问令牌。读和核对需 `baby:read`，记录还需 `baby:write`。
+  - 调用时提供同一位家长和宝宝的有效 `session`。本地脚本验签，随后与远程 OAuth 身份逐项核对。安全警告沿用 HTTP MCP 返回的结构，家长明确确认已实际给药后才显式传入 `acknowledgeActualAdministration: true`。
 - **生产可达性**：`UNKNOWN`（代码位于仓库中，若维护者在本地配置了客户端且配置了生产服务 URL，则可能发起写入）。
 
 ### 2.4 OAuth 2.1 授权服务器 (`lib/oauth/service.ts`)

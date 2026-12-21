@@ -47,7 +47,7 @@ function recipeFields(raw: Record<string, unknown>, status: number) {
     ingredients: strings(raw.ingredients, "ingredients", status), steps: strings(raw.steps, "steps", status),
   };
 }
-export function readRecipeHistory(plan: PlanEnvelope): LegacyRecipe[] {
+export function readRecipeHistory(plan: PlanEnvelope, includeLegacyMcp = true): LegacyRecipe[] {
   const data = plan.planData;
   let values: unknown[];
   if (data.webRecipes !== undefined) {
@@ -58,6 +58,11 @@ export function readRecipeHistory(plan: PlanEnvelope): LegacyRecipe[] {
     if (!plan.id || !plan.createdAt) invalid("现有食谱缺少持久化标识或创建时间");
     values = [{ tags: [], ingredients: [], steps: [], nutrition: "营养均衡", ...data, id: plan.id, createdAt: plan.createdAt }];
   } else values = [];
+  // Older MCP clients stored their own history. Keep it intact when appending a web recipe.
+  if (includeLegacyMcp && data.plans !== undefined) {
+    if (!Array.isArray(data.plans)) invalid("辅食计划列表格式错误");
+    values = [...values, ...data.plans];
+  }
   const seen = new Set<string>();
   return values.map(value => {
     const raw = object(value);
@@ -75,7 +80,7 @@ export function createRecipe(body: Record<string, unknown>, babyId: string): Leg
   return { id: randomUUID(), babyId, ...fields, createdAt: new Date().toISOString() };
 }
 export function appendRecipe(plan: PlanEnvelope, recipe: LegacyRecipe): Record<string, unknown> {
-  const history = readRecipeHistory(plan);
+  const history = readRecipeHistory(plan, false);
   // Leave supplement/vaccine/other state intact; only the recipe namespace changes.
   return { ...plan.planData, webRecipes: [...history, recipe] };
 }

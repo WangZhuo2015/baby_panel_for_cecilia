@@ -1,4 +1,6 @@
 "use client";
+import { QueuedRecordError } from "@/lib/outbox";
+import { recordScopeKey } from "@/lib/record-scope";
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -15,6 +17,7 @@ export default function GrowthAddPage() {
   const fetchUser = useBabyStore((s) => s.fetchUser);
   const addGrowthMeasurement = useBabyStore((s) => s.addGrowthMeasurement);
   const refreshAll = useBabyStore((s) => s.refreshAll);
+  const scope = useBabyStore(recordScopeKey);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -41,7 +44,10 @@ export default function GrowthAddPage() {
       setTimeout(() => router.push("/growth"), 400);
     } catch (e: any) {
       showToast(e?.message || "保存失败，请重试");
-    } finally {
+      if (e instanceof QueuedRecordError) {
+        router.push("/growth");
+        return;
+      }
       setSaving(false);
     }
   };
@@ -50,7 +56,7 @@ export default function GrowthAddPage() {
     <div className="min-h-[100dvh] bg-bg">
       <AppHeader title="添加测量记录" showBack />
       <div className="px-4 pt-4 pb-16 max-w-md md:max-w-lg mx-auto">
-        <GrowthForm onSubmit={handleSave} onCancel={() => router.back()} saving={saving} />
+        <GrowthForm key={scope} onSubmit={handleSave} onCancel={() => router.back()} saving={saving} />
       </div>
     </div>
   );

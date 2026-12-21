@@ -1,10 +1,12 @@
 "use client";
-import { enqueueOutbox, isRetryableSubmitError } from "@/lib/outbox";
+import { clearScopedData, persistSelection } from "./auth";
+import { selectView } from "./helpers";
+import { QueuedRecordError, enqueueOutbox, isRetryableSubmitError } from "@/lib/outbox";
 import { _fetchedAt, isFresh, markFetched, invalidateCache, dedup, toQuery, GROWDESK_EXTENDED_REPRESENTATION_HEADERS } from "./helpers";
 import { request, isAuthError } from "./helpers";
 import { getLocalDateStr } from "@/lib/date";
 import { recordWriteContext } from "@/lib/growdesk/record-write-context";
-import type { Baby, FeedingRecord, SleepRecord, DiaperRecord, FoodLogRecord, DailySummary, TimelineEntry, AiDailySummaryResult } from "@/types";
+import type { Baby, Family, FeedingRecord, SleepRecord, DiaperRecord, FoodLogRecord, DailySummary, TimelineEntry, AiDailySummaryResult } from "@/types";
 
 export interface RecordsSlice {
   baby: Baby | null;
@@ -79,6 +81,11 @@ export function isCurrentWriteIdentity(
     && state.selectedBabyId === identity.babyId;
 }
 
+function mergeRecord(rows: any[], saved: any, field: string) {
+  const time = (row: any) => field === "date" ? Date.parse(`${row.date}T${row.time || "00:00"}+08:00`) : Date.parse(row[field]);
+  return [saved, ...rows.filter(row => row.id !== saved.id)].sort((a, b) => time(b) - time(a));
+}
+
 export const createRecordsSlice = (set: any, get: any): RecordsSlice => ({
   baby: null,
   feedingRecords: [],
@@ -95,15 +102,22 @@ export const createRecordsSlice = (set: any, get: any): RecordsSlice => ({
     if (!get().user && !get().authLoading) return;
     if (!force && get().baby && isFresh('baby')) return;
     if (force) invalidateCache('baby');
-    const selectedId = get().baby?.id;
+    const selectedId = get().selectedBabyId || get().baby?.id;
     const userId = get().user?.id;
-    return dedup('baby', async () => {
+    const familyId = get().family?.id;
+    // The unscoped endpoint can default to another household's first baby.
+    if ((familyId || get().familyManagementSupported) && !selectedId) return;
+    const loadedId = get().baby?.id;
+    const selected = get().selectedBabyId;
+    const key = `baby:${userId}:${familyId}:${selectedId}`;
+    return dedup(key, async (current) => {
       try {
         const data = await request<Baby>(`/api/baby${toQuery({ babyId: selectedId })}`, {
           headers: GROWDESK_EXTENDED_REPRESENTATION_HEADERS,
         });
-        if (get().user?.id !== userId || get().baby?.id !== selectedId) return;
-        set({ baby: data ?? null });
+        if (!current() || get().user?.id !== userId || get().family?.id !== familyId || get().baby?.id !== loadedId || get().selectedBabyId !== selected) return;
+        if ((selectedId && data?.id !== selectedId) || (familyId && data?.familyId && data.familyId !== familyId)) return;
+        set({ baby: data ?? null, selectedBabyId: data?.id ?? null });
         markFetched('baby');
       } catch (e) {
         if (!isAuthError(e)) console.error("Failed to fetch baby:", e);
@@ -114,12 +128,30 @@ export const createRecordsSlice = (set: any, get: any): RecordsSlice => ({
   saveBaby: async (data) => {
     try {
       const existing = get().baby;
+      const userId = get().user?.id;
+      const familyId = get().family?.id;
       const updated = await request<Baby>("/api/baby", {
         method: existing ? "PUT" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...data, ...(existing ? { babyId: existing.id } : {}) }),
       });
-      set({ baby: updated });
+      if (get().user?.id !== userId || get().family?.id !== familyId || get().baby?.id !== existing?.id) return;
+      if (existing && updated.id !== existing.id) throw new Error("宝宝资料与当前选择不匹配");
+      const targetFamilyId = data.familyId ?? familyId;
+      if (!updated?.id || (targetFamilyId && updated.familyId && updated.familyId !== targetFamilyId)) throw new Error("宝宝资料与家庭不匹配");
+      const ownerId = updated.familyId ?? targetFamilyId;
+      const baby = { ...updated, familyId: ownerId };
+      const babies = [...(get().babies ?? []).filter((item: Baby) => item.id !== updated.id), baby];
+      const families = (get().families ?? []).map((item: Family) => item.id === ownerId
+        ? { ...item, babies: babies.filter(entry => entry.familyId === ownerId) } : item);
+      const family = families.find((item: Family) => item.id === ownerId) ?? get().family;
+      if (family?.id !== familyId || !existing) {
+        invalidateCache();
+        clearScopedData(set);
+      }
+      set({ baby, selectedBabyId: baby.id, family, babies, families,
+        familyMembers: family?.id !== familyId ? [] : get().familyMembers });
+      persistSelection(userId, family?.id ?? null, baby.id);
       invalidateCache('baby');
       invalidateCache('user');
     } catch (e) {
@@ -134,14 +166,16 @@ export const createRecordsSlice = (set: any, get: any): RecordsSlice => ({
     const babyId = get().baby?.id;
     if (!babyId) return;
     const key = `feedingRecords:${babyId || ''}:${date || ''}`;
+    selectView(key);
     if (!force && get().feedingRecords.length > 0 && isFresh(key)) return;
     if (force) invalidateCache(key);
-    return dedup(key, async () => {
+    return dedup(key, async (current) => {
       try {
         const query = toQuery({ date, babyId });
         const data = await request<FeedingRecord[]>(`/api/records/feeding${query}`, {
           headers: GROWDESK_EXTENDED_REPRESENTATION_HEADERS,
         });
+        if (!current()) return;
         if (get().baby?.id !== babyId) return;
         set({ feedingRecords: data || [] });
         markFetched(key);
@@ -157,14 +191,16 @@ export const createRecordsSlice = (set: any, get: any): RecordsSlice => ({
     const babyId = get().baby?.id;
     if (!babyId) return;
     const key = `sleepRecords:${babyId || ''}`;
+    selectView(key);
     if (!force && get().sleepRecords.length > 0 && isFresh(key)) return;
     if (force) invalidateCache(key);
-    return dedup(key, async () => {
+    return dedup(key, async (current) => {
       try {
         const query = toQuery({ babyId });
         const data = await request<SleepRecord[]>(`/api/records/sleep${query}`, {
           headers: GROWDESK_EXTENDED_REPRESENTATION_HEADERS,
         });
+        if (!current()) return;
         if (get().baby?.id !== babyId) return;
         set({ sleepRecords: data || [] });
         markFetched(key);
@@ -180,14 +216,16 @@ export const createRecordsSlice = (set: any, get: any): RecordsSlice => ({
     const babyId = get().baby?.id;
     if (!babyId) return;
     const key = `diaperRecords:${babyId || ''}`;
+    selectView(key);
     if (!force && get().diaperRecords.length > 0 && isFresh(key)) return;
     if (force) invalidateCache(key);
-    return dedup(key, async () => {
+    return dedup(key, async (current) => {
       try {
         const query = toQuery({ babyId });
         const data = await request<DiaperRecord[]>(`/api/records/diaper${query}`, {
           headers: GROWDESK_EXTENDED_REPRESENTATION_HEADERS,
         });
+        if (!current()) return;
         if (get().baby?.id !== babyId) return;
         set({ diaperRecords: data || [] });
         markFetched(key);
@@ -203,14 +241,16 @@ export const createRecordsSlice = (set: any, get: any): RecordsSlice => ({
     let babyId: string;
     try { babyId = currentBabyId(get); } catch { return; }
     const key = `foodLogRecords:${babyId || ''}:${date || ''}`;
+    selectView(key);
     if (!force && get().foodLogRecords.length > 0 && isFresh(key)) return;
     if (force) invalidateCache(key);
-    return dedup(key, async () => {
+    return dedup(key, async (current) => {
       try {
         const query = toQuery({ date, babyId });
         const data = await request<FoodLogRecord[]>(`/api/food/logs${query}`, {
           headers: GROWDESK_EXTENDED_REPRESENTATION_HEADERS,
         });
+        if (!current()) return;
         if (!isCurrentBaby(get, babyId)) return;
         set({ foodLogRecords: data || [] });
         markFetched(key);
@@ -226,14 +266,16 @@ export const createRecordsSlice = (set: any, get: any): RecordsSlice => ({
     const babyId = get().baby?.id;
     if (!babyId) return;
     const key = `dailySummary:${babyId || ''}:${date || ''}`;
+    selectView(key);
     if (!force && get().dailySummary && isFresh(key)) return;
     if (force) invalidateCache(key);
-    return dedup(key, async () => {
+    return dedup(key, async (current) => {
       try {
         const query = toQuery({ date, babyId });
         const data = await request<DailySummary>(`/api/records/daily-summary${query}`, {
           headers: GROWDESK_EXTENDED_REPRESENTATION_HEADERS,
         });
+        if (!current()) return;
         if (get().baby?.id !== babyId) return;
         set({ dailySummary: data });
         markFetched(key);
@@ -249,14 +291,16 @@ export const createRecordsSlice = (set: any, get: any): RecordsSlice => ({
     const babyId = get().baby?.id;
     if (!babyId) return;
     const key = `timeline:${babyId || ''}:${date || ''}`;
+    selectView(key);
     if (!force && get().timeline.length > 0 && isFresh(key)) return;
     if (force) invalidateCache(key);
-    return dedup(key, async () => {
+    return dedup(key, async (current) => {
       try {
         const query = toQuery({ date, babyId });
         const data = await request<TimelineEntry[]>(`/api/records/timeline${query}`, {
           headers: GROWDESK_EXTENDED_REPRESENTATION_HEADERS,
         });
+        if (!current()) return;
         if (get().baby?.id !== babyId) return;
         set({ timeline: data || [] });
         markFetched(key);
@@ -272,15 +316,17 @@ export const createRecordsSlice = (set: any, get: any): RecordsSlice => ({
     const babyId = get().baby?.id;
     if (!babyId) return null;
     const key = `aiDailySummary:${babyId || ''}:${date || ''}`;
+    selectView(key);
     if (!force && get().aiDailySummary && get().aiDailySummary.date === (date || getLocalDateStr()) && isFresh(key)) {
       return get().aiDailySummary;
     }
     if (force) invalidateCache(key);
     set({ aiDailySummaryLoading: true, aiDailySummaryError: null });
-    return dedup(key, async () => {
+    return dedup(key, async (current) => {
       try {
         const query = toQuery({ date, babyId, force: force ? "1" : undefined });
         const res = await request<{ summary: AiDailySummaryResult }>(`/api/ai/daily-summary${query}`);
+        if (!current()) return null;
         if (get().baby?.id !== babyId) return null;
         if (res?.summary) {
           set({ aiDailySummary: res.summary, aiDailySummaryLoading: false, aiDailySummaryError: null });
@@ -290,6 +336,7 @@ export const createRecordsSlice = (set: any, get: any): RecordsSlice => ({
         set({ aiDailySummaryLoading: false });
         return null;
       } catch (e: any) {
+        if (!current() || get().baby?.id !== babyId) return null;
         if (!isAuthError(e)) {
           console.error("Failed to fetch AI daily summary:", e);
           set({ aiDailySummaryLoading: false, aiDailySummaryError: e?.message || "获取 AI 总结失败" });
@@ -311,8 +358,9 @@ export const createRecordsSlice = (set: any, get: any): RecordsSlice => ({
     invalidateCache("foodLogRecords");
     invalidateCache("growthMeasurements");
     invalidateCache("medicalReports");
+    const scope = get().baby?.id;
     await get().fetchBaby(true);
-    if (!get().baby?.id) return;
+    if (!get().baby?.id || (scope && get().baby.id !== scope)) return;
     await Promise.allSettled([
       get().fetchDailySummary(date, true),
       get().fetchAiDailySummary(date, true),
@@ -358,10 +406,11 @@ export const createRecordsSlice = (set: any, get: any): RecordsSlice => ({
         body: JSON.stringify(payload),
       })) as FeedingRecord;
       if (!isCurrentWriteIdentity(get, identity)) return;
+      if (!newRecord?.id || ("babyId" in newRecord && newRecord.babyId && newRecord.babyId !== identity.babyId)) throw new Error("记录回执与当前宝宝不匹配");
       invalidateCache("feedingRecords");
       invalidateCache("dailySummary");
       invalidateCache("timeline");
-      set((state: any) => ({ feedingRecords: [newRecord, ...state.feedingRecords] }));
+      set((state: any) => ({ feedingRecords: mergeRecord(state.feedingRecords, newRecord, "timestamp") }));
       get().fetchDailySummary(undefined, true);
       get().fetchTimeline(undefined, true);
     } catch (e) {
@@ -373,7 +422,7 @@ export const createRecordsSlice = (set: any, get: any): RecordsSlice => ({
           createdAt: Date.now(),
           ...identity,
         });
-        throw new Error("当前离线，记录已保存，联网后自动同步 ⏳");
+        throw new QueuedRecordError();
       }
       console.error("Failed to add feeding record:", e);
       throw e;
@@ -391,10 +440,11 @@ export const createRecordsSlice = (set: any, get: any): RecordsSlice => ({
         body: JSON.stringify(payload),
       })) as SleepRecord;
       if (!isCurrentWriteIdentity(get, identity)) return;
+      if (!newRecord?.id || ("babyId" in newRecord && newRecord.babyId && newRecord.babyId !== identity.babyId)) throw new Error("记录回执与当前宝宝不匹配");
       invalidateCache("sleepRecords");
       invalidateCache("dailySummary");
       invalidateCache("timeline");
-      set((state: any) => ({ sleepRecords: [newRecord, ...state.sleepRecords] }));
+      set((state: any) => ({ sleepRecords: mergeRecord(state.sleepRecords, newRecord, "startTime") }));
       get().fetchDailySummary(undefined, true);
       get().fetchTimeline(undefined, true);
     } catch (e) {
@@ -406,7 +456,7 @@ export const createRecordsSlice = (set: any, get: any): RecordsSlice => ({
           createdAt: Date.now(),
           ...identity,
         });
-        throw new Error("当前离线，记录已保存，联网后自动同步 ⏳");
+        throw new QueuedRecordError();
       }
       console.error("Failed to add sleep record:", e);
       throw e;
@@ -424,10 +474,11 @@ export const createRecordsSlice = (set: any, get: any): RecordsSlice => ({
         body: JSON.stringify(payload),
       })) as DiaperRecord;
       if (!isCurrentWriteIdentity(get, identity)) return;
+      if (!newRecord?.id || ("babyId" in newRecord && newRecord.babyId && newRecord.babyId !== identity.babyId)) throw new Error("记录回执与当前宝宝不匹配");
       invalidateCache("diaperRecords");
       invalidateCache("dailySummary");
       invalidateCache("timeline");
-      set((state: any) => ({ diaperRecords: [newRecord, ...state.diaperRecords] }));
+      set((state: any) => ({ diaperRecords: mergeRecord(state.diaperRecords, newRecord, "timestamp") }));
       get().fetchDailySummary(undefined, true);
       get().fetchTimeline(undefined, true);
     } catch (e) {
@@ -439,7 +490,7 @@ export const createRecordsSlice = (set: any, get: any): RecordsSlice => ({
           createdAt: Date.now(),
           ...identity,
         });
-        throw new Error("当前离线，记录已保存，联网后自动同步 ⏳");
+        throw new QueuedRecordError();
       }
       console.error("Failed to add diaper record:", e);
       throw e;
@@ -458,11 +509,12 @@ export const createRecordsSlice = (set: any, get: any): RecordsSlice => ({
         body: JSON.stringify(payload),
       })) as FoodLogRecord;
       if (!isCurrentWriteIdentity(get, identity)) return;
+      if (!newRecord?.id || ("babyId" in newRecord && newRecord.babyId && newRecord.babyId !== identity.babyId)) throw new Error("记录回执与当前宝宝不匹配");
       invalidateCache("foodLogRecords");
       invalidateCache("foodPlans");
       invalidateCache("dailySummary");
       invalidateCache("timeline");
-      set((state: any) => ({ foodLogRecords: [newRecord, ...state.foodLogRecords] }));
+      set((state: any) => ({ foodLogRecords: mergeRecord(state.foodLogRecords, newRecord, "date") }));
       get().fetchDailySummary(undefined, true);
       get().fetchTimeline(undefined, true);
     } catch (e) {
@@ -474,7 +526,7 @@ export const createRecordsSlice = (set: any, get: any): RecordsSlice => ({
           createdAt: Date.now(),
           ...identity,
         });
-        throw new Error("当前离线，记录已保存，联网后自动同步 ⏳");
+        throw new QueuedRecordError();
       }
       console.error("Failed to add food log record:", e);
       throw e;
@@ -493,7 +545,9 @@ export const createRecordsSlice = (set: any, get: any): RecordsSlice => ({
       if (!isCurrentBaby(get, babyId)) return;
       const listKey = type === "feeding" ? "feedingRecords" : type === "sleep" ? "sleepRecords" : type === "diaper" ? "diaperRecords" : "foodLogRecords";
       set((state: any) => ({
-        [listKey]: (state as any)[listKey].map((r: { id: string }) => r.id === id ? { ...r, ...(updated as object) } : r),
+        [listKey]: state[listKey].some((row: { id: string }) => row.id === id)
+          ? mergeRecord(state[listKey], { ...state[listKey].find((row: { id: string }) => row.id === id), ...updated }, type === "sleep" ? "startTime" : type === "food" ? "date" : "timestamp")
+          : state[listKey],
       } as any));
       invalidateCache("feedingRecords");
       invalidateCache("sleepRecords");

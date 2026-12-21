@@ -19,7 +19,9 @@ import { BabyAvatar } from "@/components/ui/BabyAvatar";
 export default function OnboardingPage() {
   const router = useRouter();
   const { showToast } = useToast();
+  const user = useBabyStore((s) => s.user);
   const baby = useBabyStore((s) => s.baby);
+  const familyManagementSupported = useBabyStore(s => s.familyManagementSupported);
   const family = useBabyStore((s) => s.family);
   const families = useBabyStore((s) => s.families);
   const [selectedFamilyId, setSelectedFamilyId] = useState("");
@@ -180,6 +182,24 @@ export default function OnboardingPage() {
     );
   }
 
+  if (!baby && families.length === 0) {
+    return (
+      <div className="min-h-[100dvh] bg-bg max-w-md mx-auto">
+        <AppHeader title="宝宝所属家庭" showBack />
+        <div className="p-4 space-y-4">
+          <p>{user ? "请先选择宝宝所属的家庭。" : "未能确认登录状态，请重试或重新登录。"}</p>
+          {user && familyManagementSupported && (
+            <CuteButton fullWidth onClick={() => router.push("/family#create")}>创建家庭</CuteButton>
+          )}
+          <CuteButton fullWidth variant="secondary" onClick={() => router.push(user ? "/family#join" : "/login")}>
+            {user ? "加入家庭" : "去登录"}
+          </CuteButton>
+          <CuteButton fullWidth onClick={() => window.location.reload()}>重新加载</CuteButton>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-[100dvh] bg-bg max-w-md mx-auto">
       <AppHeader title={baby ? "宝宝资料与头像" : "欢迎使用"} showBack={!!baby} />
@@ -238,8 +258,13 @@ export default function OnboardingPage() {
             </div>
           </FormSection>
 
-          {/* Family selection (only when membership is ambiguous) */}
-          {!baby && families.length !== 1 && (
+          {!baby && (
+            <div className="flex items-center justify-between gap-2 text-sm">
+              <span className="break-all">所属家庭 · {families.find(item => item.id === targetFamilyId)?.name || "请选择"}</span>
+              <CuteButton variant="secondary" size="sm" onClick={() => router.push("/family")}>家庭管理</CuteButton>
+            </div>
+          )}
+          {!baby && families.length > 1 && (
             <FormSection title="宝宝所属家庭">
               <SegmentControl
                 options={families.map((item) => ({ value: item.id, label: item.name }))}

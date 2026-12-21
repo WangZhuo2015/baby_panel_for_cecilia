@@ -1,3 +1,4 @@
+import * as modelAccess from "../../lib/llm-access";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
@@ -8,6 +9,7 @@ function fixture() {
   const state = { authenticated: true, allowed: true, scopes: 0, handlers: 0, failScope: false, metadata: null as unknown };
   const module = { exports: {} as { llmRoute: (feature: string, handler: (request: Request) => Promise<Response>) => (request: Request) => Promise<Response> } };
   const mocks: Record<string, unknown> = {
+    "@/lib/llm-access": modelAccess,
     "next/server": { NextResponse: Response },
     "@/lib/config": { GROWDESK_CONFIG: { enabled: true } },
     "@/lib/api-helpers": { requireAuth: () => assert.fail("Shared AI must not fall back to legacy authentication") },
@@ -25,7 +27,7 @@ function fixture() {
   vm.runInNewContext(code, { module, exports: module.exports, require: (id: string) => {
     if (!(id in mocks)) throw new Error("Unexpected dependency: " + id);
     return mocks[id];
-  }, Headers, Response, Request, console });
+  }, URL, Headers, Response, Request, console });
   const route = module.exports.llmRoute("tips", async () => { state.handlers++; return Response.json(["test_tip"]); });
   return { state, route, wrap: module.exports.llmRoute };
 }
@@ -71,4 +73,16 @@ test("a removed AI profile does not block deterministic daily statistics", async
   assert.equal(body.summary.metrics.test_count, 2); assert.equal(body.llm, null);
   const post = await route(new Request("https://test.invalid/api/ai/daily-summary", { method: "POST", headers: { "x-test-csrf": "test_valid" } }));
   assert.equal(post.status, 503);
+});
+
+test("inference routes reject model overrides while allowing normal inputs and past message metadata", async () => {
+  const f = fixture();
+  assert.equal((await f.route(new Request("https://test.invalid/api/ai/tips?model_id=test_model"))).status, 403);
+  assert.equal(f.state.scopes, 0);
+  const form = new FormData();
+  form.set("image", "test_image");
+  assert.equal(modelAccess.denyModelOverrides(form), null);
+  form.set("profileId", "test_profile");
+  assert.equal(modelAccess.denyModelOverrides(form)?.status, 403);
+  assert.equal(modelAccess.denyModelOverrides({ messages: [{ llm: { model: "test_past_model" } }] }), null);
 });

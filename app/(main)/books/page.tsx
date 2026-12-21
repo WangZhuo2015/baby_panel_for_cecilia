@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useEffect } from 'react'
+import { useBabyStore } from '@/stores/useBabyStore'
 import { BookOpen, Heart, Star, Search, X } from 'lucide-react'
 import { AppHeader, CuteCard, SegmentControl } from '@/components/ui'
 
@@ -41,6 +42,11 @@ function getAgeRangeLabel(book: Book): string | null {
 }
 
 export default function BooksPage() {
+  const familyId = useBabyStore(s => s.family?.id)
+  return familyId ? <FamilyBooks key={familyId} familyId={familyId} /> : <AppHeader title="绘本馆" />
+}
+
+function FamilyBooks({ familyId }: { familyId: string }) {
   const [activeTab, setActiveTab] = useState<BookTab>('all')
   const [books, setBooks] = useState<Book[]>([])
   const [loading, setLoading] = useState(true)
@@ -48,23 +54,25 @@ export default function BooksPage() {
   const [search, setSearch] = useState('')
 
   useEffect(() => {
+    const controller = new AbortController()
     async function fetchBooks() {
       setLoading(true)
       setError(null)
       try {
-        const res = await fetch(`/api/books?tab=${activeTab}`)
+        const res = await fetch(`/api/books?${new URLSearchParams({ tab: activeTab, familyId })}`, { signal: controller.signal })
         if (!res.ok) throw new Error('加载失败')
         const data = await res.json()
         const list = Array.isArray(data) ? data : data.data || data.books || []
-        setBooks(list)
+        if (!controller.signal.aborted) setBooks(list)
       } catch (err: any) {
-        setError(err.message || '未知错误')
+        if (!controller.signal.aborted) setError(err.message || '未知错误')
       } finally {
-        setLoading(false)
+        if (!controller.signal.aborted) setLoading(false)
       }
     }
     fetchBooks()
-  }, [activeTab])
+    return () => controller.abort()
+  }, [activeTab, familyId])
 
   const filteredBooks = search.trim()
     ? books.filter(b =>
@@ -85,7 +93,7 @@ export default function BooksPage() {
       const res = await fetch(`/api/books/${id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ isFavorite: next }),
+        body: JSON.stringify({ familyId, isFavorite: next }),
       })
       if (!res.ok) throw new Error('保存失败')
     } catch {
@@ -102,7 +110,7 @@ export default function BooksPage() {
     if (refreshing) return;
     setRefreshing(true);
     try {
-      const res = await fetch(`/api/books?tab=${activeTab}`);
+      const res = await fetch(`/api/books?${new URLSearchParams({ tab: activeTab, familyId })}`);
       if (res.ok) {
         const data = await res.json();
         const list = Array.isArray(data) ? data : data.data || data.books || [];

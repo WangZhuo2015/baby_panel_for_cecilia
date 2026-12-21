@@ -1,3 +1,5 @@
+import { denyModelOverrides } from "@/lib/llm-access";
+import { isPotentialWriteTool } from "@/lib/agent/chat-retry";
 import { withLlmFeature, getCurrentLlmModelInfo, getCurrentLlmFeatureScope } from "@/lib/llm-context";
 import { LlmPreferenceError } from "@/lib/llm-preferences";
 import { createChatGPTBackend, ChatGPTPlanError, planErrorMessage } from "@/lib/chatgpt-plan";
@@ -5,7 +7,8 @@ import { actualLlmModel, recordLlmModel, withLlmProvenance } from "@/lib/llm-pro
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getAuthSession } from "@/lib/auth";
-import { getActiveBaby } from "@/lib/api-helpers";
+import { getActiveBaby, validateCsrfOrigin } from "@/lib/api-helpers";
+import { verifyBffCsrf } from "@/lib/growdesk/csrf";
 import { GROWDESK_CONFIG } from "@/lib/config";
 import { resolveBffSession } from "@/lib/growdesk/session";
 import { loadWebBaby } from "@/lib/growdesk/bridge-identity";
@@ -70,7 +73,7 @@ async function logVoiceInteraction(data: {
       });
       return log.id;
     } catch (error) {
-      console.warn("[Voice API] Failed to persist GrowDesk interaction:", error);
+      console.warn("[Voice API] Failed to persist GrowDesk interaction", error instanceof Error ? error.name : "Error");
       return null;
     }
   }
@@ -88,7 +91,7 @@ async function logVoiceInteraction(data: {
     });
     return log.id;
   } catch (e) {
-    console.warn("[Voice API] Failed to log interaction:", e);
+    console.warn("[Voice API] Failed to log interaction", e instanceof Error ? e.name : "Error");
     return null;
   }
 }
@@ -118,6 +121,7 @@ async function resolveVoiceMvpPrincipal(request: Request): Promise<{
         };
       }
     }
+    return null;
   }
 
   // 1. Try standard PWA Auth Session (Cookie or standard Bearer JWT)
@@ -190,6 +194,10 @@ async function resolveVoiceMvpPrincipal(request: Request): Promise<{
 
 export async function POST(request: Request) {
   try {
+    const denied = GROWDESK_CONFIG.enabled
+      ? verifyBffCsrf(request, { enforceInTest: true })
+      : validateCsrfOrigin(request);
+    if (denied) return denied;
     const principal = await resolveVoiceMvpPrincipal(request);
     if (!principal) {
       return NextResponse.json(
@@ -219,6 +227,8 @@ export async function POST(request: Request) {
     }
 
     const body = await request.json().catch(() => ({}));
+    const override = denyModelOverrides(new URL(request.url).searchParams) ?? denyModelOverrides(body);
+    if (override) return override;
     let rawText = "";
     if (typeof body === "string") {
       rawText = body.trim();
@@ -239,7 +249,6 @@ export async function POST(request: Request) {
     }
 
     if (!rawText) {
-      console.warn(`[Voice API] Received empty request body from ${ip}:`, JSON.stringify(body));
       return NextResponse.json(
         {
           success: false,
@@ -262,9 +271,6 @@ export async function POST(request: Request) {
     }
 
     const startTime = Date.now();
-    console.log(
-      `[Voice API] Incoming request from ${ip} (user: ${user.username}, baby: ${baby.nickname}): "${rawText}"`
-    );
 
     // ── Fast-Path Query Engine for Ultra-Low Latency Voice (<100ms) ──
     const fastReply = await tryVoiceFastPath({
@@ -278,7 +284,7 @@ export async function POST(request: Request) {
       const reply = cleanReplyForSpeech(fastReply);
       const duration = Date.now() - startTime;
       console.log(
-        `[Voice API Fast-Path] Completed in ${duration}ms -> Reply: "${reply.slice(0, 100)}..."`
+        `[Voice API Fast-Path] Completed in ${duration}ms`
       );
 
       void logVoiceInteraction({
@@ -360,6 +366,11 @@ export async function POST(request: Request) {
     // Helper for query fallback
     const isLikelyQuery = /(?:查|看|几|多少|多久|多长|什么时候|情况|记录|作息|汇总|总结|概况|吗|呢)/.test(rawText);
 
+    let writeFailed = false;
+    const resultReply = (text: string) => writeFailed
+      ? "有记录未确认写入，请先查看记录再重试。"
+      : cleanReplyForSpeech(text) || (isLikelyQuery ? "未能查到相关记录，请稍后重试。" : "未收到有效回复，请核对记录。");
+
     // 3. Execute agent loop (Sync mode vs Configurable Timeout-Race mode)
     if (timeoutMs <= 0) {
       let assistantFull = "";
@@ -375,19 +386,18 @@ export async function POST(request: Request) {
         onEvent: (event) => {
           if (event.type === "text") {
             assistantFull += event.text;
+          } else if (event.status === "end" && event.isError && isPotentialWriteTool(event.name)) {
+            writeFailed = true;
           }
         },
       });
 
-      const fallbackReply = isLikelyQuery
-        ? "未能查到相关记录，请稍后重试。"
-        : "未能获取有效回复，请稍后重试。";
-      const reply = cleanReplyForSpeech(assistantFull) || fallbackReply;
+      const reply = resultReply(assistantFull);
       const duration = Date.now() - startTime;
-      console.log(`[Voice API] Completed sync in ${duration}ms -> Reply: "${reply.slice(0, 100)}..."`);
+      console.log(`[Voice API] Completed sync in ${duration}ms`);
 
       return NextResponse.json({
-        success: true,
+        success: !writeFailed && Boolean(cleanReplyForSpeech(assistantFull)),
         async: false,
         reply,
         llm: actualLlmModel(),
@@ -413,6 +423,8 @@ export async function POST(request: Request) {
         onEvent: (event) => {
           if (event.type === "text") {
             assistantFull += event.text;
+          } else if (event.status === "end" && event.isError && isPotentialWriteTool(event.name)) {
+            writeFailed = true;
           }
         },
       });
@@ -430,11 +442,10 @@ export async function POST(request: Request) {
       // Guard background execution to finish and send push notification
       void agentPromise
         .then(async ({ assistantFull }) => {
-          const fallbackReply = isLikelyQuery ? "未能查到相关记录。" : "已处理完毕。";
-          const finalReply = cleanReplyForSpeech(assistantFull) || fallbackReply;
+          const finalReply = resultReply(assistantFull);
           const totalDuration = Date.now() - startTime;
           console.log(
-            `[Voice API Async] Background agent completed in ${totalDuration}ms -> "${finalReply.slice(0, 80)}..."`
+            `[Voice API Async] Background agent completed in ${totalDuration}ms`
           );
 
           // 1. Create AgentVoiceLog with acknowledged: false (unseen by user)
@@ -465,12 +476,12 @@ export async function POST(request: Request) {
                 url: targetUrl,
               });
             } catch (pushErr) {
-              console.warn("[Voice API Async] Push notification failed:", pushErr);
+              console.warn("[Voice API Async] Push notification failed", pushErr instanceof Error ? pushErr.name : "Error");
             }
           }
         })
         .catch((err) => {
-          console.error("[Voice API Async] Background agent execution error:", err);
+          console.error("[Voice API Async] Background agent execution error", err instanceof Error ? err.name : "Error");
         });
 
       return NextResponse.json({
@@ -480,13 +491,10 @@ export async function POST(request: Request) {
       });
     }
 
-    const fallbackReply = isLikelyQuery
-      ? "未能查到相关记录，请稍后重试。"
-      : "好的，已为您处理完成。";
-    const reply = cleanReplyForSpeech(raceResult.assistantFull) || fallbackReply;
+    const reply = resultReply(raceResult.assistantFull);
     const duration = Date.now() - startTime;
     console.log(
-      `[Voice API] Completed within ${timeoutMs}ms (${duration}ms) -> Reply: "${reply.slice(0, 100)}..."`
+      `[Voice API] Completed within ${timeoutMs}ms (${duration}ms)`
     );
 
     void logVoiceInteraction({
@@ -502,7 +510,7 @@ export async function POST(request: Request) {
     });
 
     return NextResponse.json({
-      success: true,
+      success: !writeFailed && Boolean(cleanReplyForSpeech(raceResult.assistantFull)),
       async: false,
       reply,
       llm: actualLlmModel(),
@@ -520,11 +528,11 @@ export async function POST(request: Request) {
     if (error instanceof ChatGPTPlanError) {
       return NextResponse.json({ success: false, error: planErrorMessage(error), code: error.code }, { status: 503 });
     }
-    console.error("POST /api/agent/voice error:", error);
+    console.error("POST /api/agent/voice error", error instanceof Error ? error.name : "Error");
     return NextResponse.json(
       {
         success: false,
-        error: error?.message || "服务器内部错误，请稍后重试",
+        error: "服务器内部错误，请稍后重试",
         reply: "抱歉，语音助手暂时遇到问题，请稍后重试。",
       },
       { status: 500 }

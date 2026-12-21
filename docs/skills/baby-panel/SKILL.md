@@ -1,6 +1,6 @@
 ---
 name: baby-panel
-description: "Baby Panel 智能育儿与儿科数据中枢技能。支持查询宝宝档案、记录喂养/睡眠/排便/生长数据、解析医学化验单与体检报告、以及查询 0-3 岁疫苗接种计划。"
+description: "Baby Panel 智能育儿与儿科数据中枢技能。支持查询宝宝档案、记录喂养/睡眠/排便/生长/用药数据、解析医学化验单与体检报告、以及查询 0-3 岁疫苗接种计划。"
 version: 1.0.0
 author: baby-panel
 license: MIT
@@ -45,6 +45,19 @@ metadata:
 | `record_growth` | 记录生长测量数据 | `weightKg?`, `heightCm?`, `headCircumferenceCm?`, `date?`, `notes?` |
 | `get_vaccine_schedule` | 查询疫苗接种时间表与临近接种项 | 无 |
 | `save_medical_report` | 保存医学化验单/体检档案 | `title`, `category`, `date`, `hospital?`, `items`, `growthData?`, `aiSummary?` |
+
+### HTTP MCP 用药记录
+
+连接 OAuth 保护的 `/mcp` 后，通过 `tools/list` 发现用药工具。工具使用授权时绑定的宝宝。
+
+| 工具名称 | 功能描述 | 关键参数 |
+| :--- | :--- | :--- |
+| `get_medication_catalog` | 查询常见药品的参考用法、核对提示及来源 | 无 |
+| `check_medication_safety` | 根据宝宝用药记录核对此次用药，并返回 `warnings` 与 `limitations` | `medicineName`, `doseAmount`, `doseUnit`, `administeredAt`（含时区的 ISO 8601 时间），`weightKg?`, `id?`（已登记记录的 ID） |
+| `get_medication_records` | 查询实际用药记录，按服用时间从新到旧返回 | `date?`（北京时间的日期 YYYY-MM-DD）或 `from?`, `to?`（含时区的 ISO 8601 时间），`limit?` |
+| `record_medication` | 记录一次家长明确已服用的药品 | `medicineName`, `doseAmount`, `doseUnit`, `administeredAt`（含时区的 ISO 8601 时间），`weightKg?`, `notes?`, `clientId?`, `acknowledgeActualAdministration?` |
+
+用家长确认的药名、单次用量、单位和服用时间录入。缺少任一项时先向家长确认。只填写家长核实的当次宝宝体重。参考用法以实际药品说明书或处方核实。把工具返回的 `warnings` 和 `limitations` 告知家长。出现警告时，请家长再次明确确实已经服用，得到确认后才提交 `acknowledgeActualAdministration: true`。重试同一笔录入时沿用 `clientId`。
 
 ---
 

@@ -1,3 +1,4 @@
+import { denyModelOverrides } from "@/lib/llm-access";
 import { createHash, randomUUID } from "node:crypto";
 import { createChatGPTBackend, ChatGPTPlanError, planErrorMessage } from "@/lib/chatgpt-plan";
 import { NextResponse } from "next/server";
@@ -8,6 +9,9 @@ import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { archiveText } from "@/lib/archive";
 import { GROWDESK_CONFIG } from "@/lib/config";
 import { resolveBffSession } from "@/lib/growdesk/session";
+import { verifyBffCsrf } from "@/lib/growdesk/csrf";
+import { chatImageList } from "@/lib/agent/images";
+import { readJsonObject } from "@/lib/growdesk/record-route-helpers";
 import { bffAiSessionStore } from "@/lib/growdesk/ai-sessions";
 import { growdeskFetch } from "@/lib/growdesk/client";
 import { loadWebBaby } from "@/lib/growdesk/bridge-identity";
@@ -275,6 +279,10 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
+    if (GROWDESK_CONFIG.enabled) {
+      const denied = verifyBffCsrf(request, { enforceInTest: true });
+      if (denied) return denied;
+    }
     const bffSession = GROWDESK_CONFIG.enabled ? await resolveBffSession(request) : null;
     if (GROWDESK_CONFIG.enabled && !bffSession) {
       return NextResponse.json({ error: "Unauthorized: 会话无效或已过期" }, { status: 401 });
@@ -282,8 +290,6 @@ export async function POST(request: Request) {
     const auth = bffSession ? { user: bffSession.user } : await requireAuth(request);
     if ("errorResponse" in auth && auth.errorResponse) return auth.errorResponse;
     const { user } = auth;
-
-    return await withLlmFeature(user.id, "chat", bffSession?.accessToken, async () => {
 
     const ip = getClientIp(request);
     const rateLimit = checkRateLimit(`chat:${user.id || ip}`, 20, 60_000);
@@ -294,7 +300,11 @@ export async function POST(request: Request) {
       );
     }
 
-    const body = await request.json().catch(() => ({})) as Record<string, any>;
+    const body: Record<string, any> = await readJsonObject(request);
+    const override = denyModelOverrides(new URL(request.url).searchParams) ?? denyModelOverrides(body);
+    if (override) return override;
+
+    return await withLlmFeature(user.id, "chat", bffSession?.accessToken, async () => {
     const explicitTurnId = body.turnId !== undefined;
     const turnId = explicitTurnId ? body.turnId : randomUUID();
     if (typeof turnId !== "string" || !CHAT_TURN_ID_PATTERN.test(turnId)) {
@@ -316,12 +326,13 @@ export async function POST(request: Request) {
 
     let totalChars = 0;
     for (const m of messages) {
-      if (typeof m.content === "string") {
-        if (m.content.length > 8000) {
-          return NextResponse.json({ error: "单条消息长度不能超过 8000 字符" }, { status: 400 });
-        }
-        totalChars += m.content.length;
+      if (!m || typeof m !== "object" || typeof m.content !== "string") {
+        return NextResponse.json({ error: "消息格式无效" }, { status: 400 });
       }
+      if (m.content.length > 8000) {
+        return NextResponse.json({ error: "单条消息长度不能超过 8000 字符" }, { status: 400 });
+      }
+      totalChars += m.content.length;
     }
     if (totalChars > 30000) {
       return NextResponse.json({ error: "消息总长度超出限制" }, { status: 400 });
@@ -334,12 +345,7 @@ export async function POST(request: Request) {
     const targetBaby = babyResult.baby;
     if (!targetBaby) return NextResponse.json({ error: "请先添加宝宝信息" }, { status: 404 });
 
-    const rawImages: unknown = body.images ?? body.image;
-    const imageList: string[] = Array.isArray(rawImages)
-      ? rawImages.filter((x): x is string => typeof x === "string" && Boolean(x.trim()))
-      : typeof rawImages === "string" && rawImages.trim()
-        ? [rawImages.trim()]
-        : [];
+    const imageList = chatImageList(body.images ?? body.image, Boolean(bffSession));
 
     const selection = getCurrentLlmFeatureScope()?.selection;
     if (selection?.source === "api" && imageList.length > 0) {

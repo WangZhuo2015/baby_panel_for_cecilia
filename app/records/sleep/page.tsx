@@ -1,4 +1,6 @@
 "use client";
+import { QueuedRecordError } from "@/lib/outbox";
+import { recordScopeKey } from "@/lib/record-scope";
 
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
@@ -34,6 +36,7 @@ export default function SleepRecordPage() {
   const fetchSleepRecords = useBabyStore((s) => s.fetchSleepRecords);
   const identityReady = useRecordIdentityReady();
 
+  const scope = useBabyStore(recordScopeKey);
   const [saving, setSaving] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -48,6 +51,7 @@ export default function SleepRecordPage() {
   };
 
   const handleSubmit = async (data: any) => {
+    if (saving || !scope) return;
     setSaving(true);
     try {
       await addSleepRecord(data);
@@ -55,7 +59,10 @@ export default function SleepRecordPage() {
       setTimeout(() => router.push("/"), 500);
     } catch (err: any) {
       showToast(err?.message || "保存失败，请重试");
-    } finally {
+      if (err instanceof QueuedRecordError) {
+        router.push("/");
+        return;
+      }
       setSaving(false);
     }
   };
@@ -70,7 +77,7 @@ export default function SleepRecordPage() {
       />
 
       <div className="mt-3">
-        <SleepForm
+        <SleepForm key={scope}
           mode="create"
           onSubmit={handleSubmit}
           saving={saving || !identityReady}

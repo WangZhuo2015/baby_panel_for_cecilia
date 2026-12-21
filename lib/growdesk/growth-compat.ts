@@ -1,6 +1,6 @@
-import { BridgeError, wireVersion } from "./bridge-protocol";
+import { BridgeError, calendarDate, wireVersion } from "./bridge-protocol";
 import { calculateAge } from "../age";
-import { isValidDateStr } from "../date";
+import { getLocalDateStr, isValidDateStr } from "../date";
 
 if (typeof window !== "undefined") {
   throw new Error("This module can only be loaded on the server.");
@@ -80,10 +80,19 @@ export interface LegacyGrowthStandardSet {
   headCircumference: LegacyPercentileData;
 }
 
-function toDecimalStr(val: unknown, precision: number): string | null {
-  if (val === undefined || val === null || val === "") return null;
-  const num = Number(val);
-  return isNaN(num) ? null : num.toFixed(precision);
+function measurementDay(value: unknown) {
+  const date = calendarDate(value);
+  if (date > getLocalDateStr()) throw new BridgeError(400, "INVALID_DATE", "测量日期不能是未来");
+  return date;
+}
+
+function toDecimalStr(val: unknown, precision: number, min: number, max: number): string | null {
+  if (val === undefined || val === null) return null;
+  const num = typeof val === "number" || typeof val === "string" ? Number(val) : NaN;
+  if (!Number.isFinite(num) || num < min || num > max) {
+    throw new BridgeError(400, "INVALID_MEASUREMENT", "测量值无效或超出范围");
+  }
+  return num.toFixed(precision);
 }
 
 function growthAttachmentId(body: Record<string, unknown>): string | null {
@@ -105,7 +114,7 @@ function growthAttachmentId(body: Record<string, unknown>): string | null {
 }
 
 export function toGrowDeskGrowthCreatePayload(body: Record<string, unknown>) {
-  const measurementDate = String(body.measurementDate || body.date || new Date().toISOString().slice(0, 10));
+  const measurementDate = measurementDay(body.measurementDate === undefined && body.date === undefined ? getLocalDateStr() : body.measurementDate ?? body.date);
 
   const weightRaw = body.weightKg !== undefined ? body.weightKg : body.weight;
   const heightRaw = body.heightCm !== undefined ? body.heightCm : body.height;
@@ -113,9 +122,9 @@ export function toGrowDeskGrowthCreatePayload(body: Record<string, unknown>) {
 
   return {
     measurementDate,
-    weightKg: toDecimalStr(weightRaw, 2),
-    heightCm: toDecimalStr(heightRaw, 1),
-    headCircumferenceCm: toDecimalStr(headRaw, 1),
+    weightKg: toDecimalStr(weightRaw, 2, 0.5, 50),
+    heightCm: toDecimalStr(heightRaw, 1, 20, 150),
+    headCircumferenceCm: toDecimalStr(headRaw, 1, 20, 60),
     attachmentId: growthAttachmentId(body),
     notes: body.notes ? String(body.notes).trim() : null,
   };
@@ -126,23 +135,23 @@ export function toGrowDeskGrowthUpdatePayload(body: Record<string, unknown>) {
     baseVersion: wireVersion(body.baseVersion ?? body.version),
   };
 
-  if (body.measurementDate || body.date) {
-    payload.measurementDate = String(body.measurementDate || body.date);
+  if (body.measurementDate !== undefined || body.date !== undefined) {
+    payload.measurementDate = measurementDay(body.measurementDate ?? body.date);
   }
 
   const weightRaw = body.weightKg !== undefined ? body.weightKg : body.weight;
   if (weightRaw !== undefined) {
-    payload.weightKg = toDecimalStr(weightRaw, 2);
+    payload.weightKg = toDecimalStr(weightRaw, 2, 0.5, 50);
   }
 
   const heightRaw = body.heightCm !== undefined ? body.heightCm : body.height;
   if (heightRaw !== undefined) {
-    payload.heightCm = toDecimalStr(heightRaw, 1);
+    payload.heightCm = toDecimalStr(heightRaw, 1, 20, 150);
   }
 
   const headRaw = body.headCircumferenceCm !== undefined ? body.headCircumferenceCm : body.headCircumference;
   if (headRaw !== undefined) {
-    payload.headCircumferenceCm = toDecimalStr(headRaw, 1);
+    payload.headCircumferenceCm = toDecimalStr(headRaw, 1, 20, 60);
   }
 
   if (body.attachmentId !== undefined || body.imageUrl !== undefined) {

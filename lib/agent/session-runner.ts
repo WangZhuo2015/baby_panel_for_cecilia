@@ -234,8 +234,9 @@ export class ActiveChatRunManager {
         const resolvedImages: ImageContent[] = [];
         if (params.imageList && params.imageList.length > 0) {
           for (const imgStr of params.imageList.slice(0, 6)) {
-            const resolved = await resolveImageContent(imgStr);
-            if (resolved) resolvedImages.push(resolved);
+            const resolved = await resolveImageContent(imgStr, params.accessToken, run.abortController.signal);
+            if (!resolved) throw new Error("无法读取聊天图片，请重新上传");
+            resolvedImages.push(resolved);
           }
         }
 

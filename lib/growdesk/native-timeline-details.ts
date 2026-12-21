@@ -53,7 +53,7 @@ export async function fetchNativeTimelineDetailMaps(
     if (!entry || entry.babyId !== babyId) throw invalidRecord();
     try { pathId(entry.entityId); } catch { throw invalidRecord(); }
     // These projections are not editable care records in the legacy timeline.
-    if (entry.entityType === "growth" || entry.entityType === "medical" || entry.entityType === "vaccine") continue;
+    if (entry.entityType === "growth" || entry.entityType === "medical" || entry.entityType === "vaccine" || entry.entityType === "medication") continue;
     if (!detailKind(entry.entityType)) throw invalidRecord();
     const version = versionOf(entry.version);
     const key = `${entry.entityType}:${entry.entityId}`;

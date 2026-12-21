@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { canResetMemberPassword, resetValidationError } from "../../lib/growdesk/admin-reset";
+import { canResetMemberPassword, isProtectedPasswordOwner, resetValidationError } from "../../lib/growdesk/admin-reset";
 import { createIdentityEndpoints } from "../../lib/growdesk/bridge-endpoints";
 import { isBridgedMethod } from "../../lib/growdesk/bridge-policy";
 import type { BridgeFetch } from "../../lib/growdesk/bridge-protocol";
@@ -21,6 +21,12 @@ test("only a current family admin can reset another member, including another ad
   assert.ok(!canResetMemberPassword(members, admin.familyId, undefined, target));
   assert.ok(!canResetMemberPassword(members, "test_family_b", admin.userId, target));
   assert.ok(!canResetMemberPassword(members, admin.familyId, admin.userId, { ...target, familyId: undefined }));
+});
+
+test("password reset excludes the protected username exactly", () => {
+  assert.ok(isProtectedPasswordOwner("wangzhuo"));
+  assert.ok(!isProtectedPasswordOwner("test_wangzhuo"));
+  assert.ok(!isProtectedPasswordOwner("WangZhuo"));
 });
 
 test("password validation checks both inclusive bounds and exact confirmation", () => {

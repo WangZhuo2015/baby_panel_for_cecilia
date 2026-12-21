@@ -1,3 +1,4 @@
+import { denyModelOverrides } from "@/lib/llm-access";
 import { llmFetch, actualLlmModel } from "@/lib/llm-provenance";
 import { llmRoute } from "@/lib/llm-route";
 import { getCurrentLlmFeatureScope } from "@/lib/llm-context";
@@ -60,6 +61,8 @@ async function handlePOST(request: Request) {
 
     try {
       const form = await request.formData();
+      const override = denyModelOverrides(form);
+      if (override) return override;
       const file = (form.get("image") || form.get("file")) as File | null;
       if (!(file instanceof File) || !file.size || file.size > 20 * 1024 * 1024) {
         return NextResponse.json({ error: "请选择不超过 20 MB 的图片" }, { status: 400 });
@@ -181,6 +184,8 @@ async function handlePOST(request: Request) {
     try {
       if (contentType.includes("multipart/form-data")) {
         const formData = await request.formData();
+        const override = denyModelOverrides(formData);
+        if (override) return override;
         const file = formData.get("image") as File | null;
         if (!file || file.size === 0) {
           return NextResponse.json({ error: "请提供清晰的单据照片" }, { status: 400 });
@@ -203,6 +208,8 @@ async function handlePOST(request: Request) {
         imageBase64 = buf.toString('base64');
       } else {
         const json = await request.json();
+        const override = denyModelOverrides(json);
+        if (override) return override;
         if (json.imageBase64) {
           if (typeof json.imageBase64 !== "string" || json.imageBase64.length > 20_000_000) {
             return NextResponse.json({ error: "图片数据过大或格式无效" }, { status: 400 });

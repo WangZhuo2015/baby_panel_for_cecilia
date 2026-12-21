@@ -1,3 +1,4 @@
+import { denyModelSettings } from "@/lib/llm-access";
 import { NextResponse } from "next/server";
 import { requireAuth } from "@/lib/api-helpers";
 import { GROWDESK_CONFIG } from "@/lib/config";
@@ -29,11 +30,15 @@ async function principal(request: Request, mutation: boolean): Promise<Principal
     if (!session) {
       return { errorResponse: NextResponse.json({ error: "请先登录", code: "UNAUTHORIZED" }, { status: 401 }) };
     }
+    const denied = denyModelSettings(session.user);
+    if (denied) return { errorResponse: denied };
     return { userId: session.user.id, accessToken: session.accessToken };
   }
 
   const auth = await requireAuth(request);
   if (auth.errorResponse) return { errorResponse: auth.errorResponse };
+  const denied = denyModelSettings(auth.user);
+  if (denied) return { errorResponse: denied };
   return { userId: auth.user.id };
 }
 

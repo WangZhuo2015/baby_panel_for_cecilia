@@ -5,6 +5,7 @@ import type { GrowDeskFetchOptions, GrowDeskResponse } from "./http-transport";
 export type McpBridgeMethod = GrowDeskFetchOptions["method"] | "BATCH";
 export interface McpGrowdeskFetchOptions extends Omit<GrowDeskFetchOptions, "method"> {
   method?: McpBridgeMethod;
+  idempotencyScope?: "operation";
 }
 
 export interface McpBridgeRequest {
@@ -66,12 +67,18 @@ export function withMcpRequestContext<T>(context: { clientId: string; requestId:
   return requestContext.run({ clientId, requestId }, work);
 }
 
-function stableIdempotencyKey(context: McpRequestContext | undefined, explicit: string | undefined): string | undefined {
+function stableIdempotencyKey(
+  context: McpRequestContext | undefined,
+  explicit: string | undefined,
+  operation?: string,
+): string | undefined {
   if (!context) return explicit;
-  const digest = createHash("sha256")
+  const hash = createHash("sha256");
+  if (operation) hash.update("operation\0");
+  const digest = hash
     .update(context.clientId)
     .update("\0")
-    .update(context.requestId)
+    .update(operation ?? context.requestId)
     .update("\0")
     .update(explicit ?? "")
     .digest("hex");
@@ -141,8 +148,11 @@ export function createMcpGrowdeskFetch(baseFetch?: BaseGrowDeskFetch) {
       };
     }
     const context = requestContext.getStore();
+    const operation = options.idempotencyScope === "operation" && options.idempotencyKey
+      ? `${method} ${pathname}`
+      : undefined;
     const idempotencyKey = WRITABLE_METHODS.has(method)
-      ? stableIdempotencyKey(context, options.idempotencyKey)
+      ? stableIdempotencyKey(context, options.idempotencyKey, operation)
       : undefined;
     const bridgeBody = method === "BATCH" ? batchBodyWithStableKeys(options.body, context) : options.body;
     const topHeaders = method === "BATCH" ? undefined : allowedHeaders(options, idempotencyKey);

@@ -1,3 +1,4 @@
+import { denyModelOverrides } from "@/lib/llm-access";
 import { NextResponse } from "next/server";
 import { GROWDESK_CONFIG } from "@/lib/config";
 import { verifyBffCsrf } from "@/lib/growdesk/csrf";
@@ -27,6 +28,8 @@ export function llmRoute(feature: LlmFeature, handler: (request: Request) => Pro
         if (auth.errorResponse) return auth.errorResponse;
         owner = auth.user.id;
       }
+      const override = denyModelOverrides(new URL(request.url).searchParams);
+      if (override) return override;
       const rate = checkRateLimit(`llm-feature:${owner}:${feature}`, 30, 60_000);
       if (!rate.success) return NextResponse.json({ error: "请求过于频繁，请稍后重试" }, { status: 429, headers: { "Retry-After": String(rate.resetSeconds) } });
       const work = () => withLlmProvenance(async () => {

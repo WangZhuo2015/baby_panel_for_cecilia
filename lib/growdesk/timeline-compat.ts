@@ -7,11 +7,12 @@ import { formatIsoToLocalTime, getLocalDateStr } from "@/lib/date";
 import { getFeedingEffectiveMl } from "@/lib/nutrition/breastmilk";
 import { decodeNotes } from "./food-compat";
 import { extractProductIdFromNotes, parseSupplementAmount, findMatchingSupplementProduct, supplementProductReference } from "./nutrition-compat";
+import type { TimelineDetailReference } from "./timeline-details";
 
 export interface GrowDeskTimelineEntry {
   id: string;
   babyId: string;
-  entityType: "feeding" | "sleep" | "diaper" | "food" | "supplement" | "growth" | "medical" | "vaccine";
+  entityType: TimelineDetailReference["entityType"];
   entityId: string;
   occurredAt: string;
   summary: string;
@@ -102,6 +103,7 @@ const TYPE_LABELS: Record<string, string> = {
   growth: "生长测量",
   medical: "医疗记录",
   vaccine: "疫苗接种",
+  medication: "用药记录",
 };
 
 const TYPE_ICONS: Record<string, string> = {
@@ -113,6 +115,7 @@ const TYPE_ICONS: Record<string, string> = {
   growth: "📏",
   medical: "🩺",
   vaccine: "💉",
+  medication: "💊",
 };
 
 export function fromGrowDeskTimelineEntry(
@@ -456,7 +459,7 @@ export function fromGrowDeskTimelineResponse(
 ): LegacyTimelineItem[] {
   const list = Array.isArray(raw) ? raw : raw?.data;
   if (!Array.isArray(list)) throw new BridgeError(502, "UPSTREAM_INVALID_PAGE", "GrowDesk 未返回有效的时间轴数据");
-  const typeOrder: Record<string, number> = { feeding: 0, sleep: 1, diaper: 2, food: 3, supplement: 4, growth: 5, medical: 6, vaccine: 7 };
+  const typeOrder: Record<string, number> = { feeding: 0, sleep: 1, diaper: 2, food: 3, supplement: 4, growth: 5, medical: 6, vaccine: 7, medication: 8 };
   return list.map(item => fromGrowDeskTimelineEntry(item, context))
     .sort((a, b) => b.sortMs - a.sortMs || typeOrder[a.type] - typeOrder[b.type]);
 }

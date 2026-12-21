@@ -13,7 +13,10 @@ import {
 } from "lucide-react";
 import { useToast } from "@/components/ui/Toast";
 import { useBabyStore } from "@/stores/useBabyStore";
-import { localTimeToUtcIso, getLocalDateStr, addDays } from "@/lib/date";
+import { isValidDateStr, getLocalDateStr, getLocalTimeStr } from "@/lib/date";
+import { QueuedRecordError } from "@/lib/outbox";
+import { invalidateCache } from "@/lib/fetch-cache";
+import { feedingCardAmounts, recordCardFields, recordCardTimestamp, completedVaccineCard, sleepCardFields, sleepCardInterval } from "@/lib/ai-card-input";
 import type { ActionCardData } from "@/lib/extract-actions";
 
 export type { ActionCardData } from "@/lib/extract-actions";
@@ -32,9 +35,9 @@ const CATEGORY_MAP: Record<string, { label: string; emoji: string }> = {
 };
 
 function normalizeDate(val?: string): string {
-  if (!val) return getLocalDateStr();
+  if (val === undefined) return getLocalDateStr();
   const str = String(val).trim().replace(/\//g, "-").replace(/年|月/g, "-").replace(/日/g, "");
-  const match = str.match(/\d{4}-\d{1,2}-\d{1,2}/);
+  const match = str.match(/^\d{4}-\d{1,2}-\d{1,2}$/);
   if (match) {
     const [y, m, d] = match[0].split("-").map(Number);
     // 历法真实性校验：拒绝 2026-02-30 类进位日期
@@ -42,24 +45,9 @@ function normalizeDate(val?: string): string {
     if (m >= 1 && m <= 12 && probe.getFullYear() === y && probe.getMonth() === m - 1 && probe.getDate() === d) {
       return `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
     }
-    return getLocalDateStr();
   }
-  // 无年份输入（如"02-30"）不可信：不使用裸 new Date 回退，避免捏造 2001 年
-  return getLocalDateStr();
+  return "";
 }
-
-function normalizeTime(val?: string): string {
-  if (!val) return "12:00";
-  const str = String(val).trim();
-  const match = str.match(/(\d{1,2})[:：](\d{1,2})/);
-  if (match) {
-    const h = match[1].padStart(2, "0");
-    const m = match[2].padStart(2, "0");
-    return `${h}:${m}`;
-  }
-  return "12:00";
-}
-
 
 // ===== 选项式确认组件（Claude Code 风格点选）=====
 function Chip({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
@@ -83,7 +71,7 @@ const TIME_PRESETS: [string, number][] = [
   ["刚刚", 0], ["10分钟前", 10], ["30分钟前", 30], ["1小时前", 60],
 ];
 
-function TimePresetChips({ onPick }: { onPick: (hhmm: string) => void }) {
+function TimePresetChips({ onPick }: { onPick: (instant: Date) => void }) {
   return (
     <div className="flex flex-wrap gap-1">
       {TIME_PRESETS.map(([label, mins]) => (
@@ -92,7 +80,7 @@ function TimePresetChips({ onPick }: { onPick: (hhmm: string) => void }) {
           active={false}
           onClick={() => {
             const d = new Date(Date.now() - mins * 60000);
-            onPick(`${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`);
+            onPick(d);
           }}
         >
           {label}
@@ -102,21 +90,6 @@ function TimePresetChips({ onPick }: { onPick: (hhmm: string) => void }) {
   );
 }
 
-
-/** 卡片时间显示：兼容 ISO / HH:mm（选项预设）/ 其他，非法时静默为空 */
-function formatCardTime(ts?: string | null): string {
-  if (!ts) return "";
-  const str = String(ts).trim();
-  const m = str.match(/^(\d{1,2}):(\d{2})/);
-  if (m) return `${m[1].padStart(2, "0")}:${m[2]}`;
-  const d = new Date(str);
-  return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-}
-
-function hhmmNow(offsetMin = 0): string {
-  const d = new Date(Date.now() - offsetMin * 60000);
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-}
 
 export const AiActionCard: React.FC<AiActionCardProps> = ({ action: initialAction, onSaved }) => {
   const { showToast } = useToast();
@@ -128,19 +101,57 @@ export const AiActionCard: React.FC<AiActionCardProps> = ({ action: initialActio
   const addFoodLogRecord = useBabyStore((s) => s.addFoodLogRecord);
   const baby = useBabyStore((s) => s.baby);
 
-  const [cardData, setCardData] = useState<any>(() => {
+  const userId = useBabyStore((s) => s.user?.id);
+  const [owner] = useState(() => ({ babyId: baby?.id, userId }));
+  const [cardData, updateCardData] = useState<any>(() => {
     const d = { ...(initialAction.data || {}) };
-    if (d.date) d.date = normalizeDate(d.date);
-    if (d.startTime) d.startTime = normalizeTime(d.startTime);
-    if (d.endTime) d.endTime = normalizeTime(d.endTime);
+    if (d.date !== undefined) d.date = normalizeDate(d.date);
+    if (initialAction.type === "feeding" || initialAction.type === "diaper") {
+      Object.assign(d, recordCardFields(d));
+      delete d.time;
+    }
+    for (const key of ["userId", "babyId", "familyId", "recordedById", "clientId", "occurredAt"]) delete d[key];
+    if (initialAction.type === "sleep") {
+      Object.assign(d, sleepCardFields(d));
+      d.type = d.type ?? (d.sleepType === "night" ? "night" : "day");
+      delete d.startedAt;
+      delete d.endedAt;
+      delete d.sleepType;
+    }
     return d;
   });
   const [isEditing, setIsEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
 
+  const [queued, setQueued] = useState(false);
+  const [clientId] = useState(() => crypto.randomUUID());
+  const setCardData = (data: typeof cardData) => { if (!saved && !saving) updateCardData(data); };
+  const timestamp = recordCardTimestamp(cardData);
+  const amounts = feedingCardAmounts(cardData);
+  const timeFields = (
+    <fieldset disabled={saved || saving} className="flex flex-wrap items-center gap-2">
+      <input type="date" aria-label="记录日期" value={cardData.date || ""}
+        onChange={e => setCardData({ ...cardData, date: e.target.value })} />
+      <input type="time" aria-label="记录时刻" value={cardData.timestamp || ""}
+        onChange={e => setCardData({ ...cardData, timestamp: e.target.value })} />
+      {!timestamp && <span>请核对日期和时间</span>}
+    </fieldset>
+  );
+  const interval = initialAction.type === "sleep" ? sleepCardInterval(cardData) : null;
+  const vaccine = initialAction.type === "vaccine" ? completedVaccineCard(cardData) : null;
   const handleConfirmSave = async () => {
-    if (saved || saving) return;
+    const current = useBabyStore.getState();
+    if (!owner.userId || !owner.babyId || current.user?.id !== owner.userId ||
+        current.baby?.id !== owner.babyId || (current.selectedBabyId && current.selectedBabyId !== owner.babyId)) {
+      showToast("宝宝或账号已切换，请重新生成记录");
+      return;
+    }
+    if (saved || saving || queued) return;
+    if (cardData.date !== undefined && !isValidDateStr(cardData.date)) {
+      showToast("记录日期无效，请核对后再保存");
+      return;
+    }
     setSaving(true);
 
     try {
@@ -148,45 +159,23 @@ export const AiActionCard: React.FC<AiActionCardProps> = ({ action: initialActio
         await addMedicalReport(cardData);
         showToast("化验单已成功存入宝宝健康档案 ✨");
       } else if (initialAction.type === "feeding") {
-        const timestamp = cardData.timestamp
-          ? (cardData.timestamp.includes("T") ? cardData.timestamp : localTimeToUtcIso(cardData.timestamp, cardData.date))
-          : (cardData.date ? localTimeToUtcIso("12:00", cardData.date) : new Date().toISOString());
-        await addFeedingRecord({
-          ...cardData,
-          timestamp,
-        });
+        if (!timestamp || !amounts) throw new Error("请核对时间、奶量和亲喂侧别");
+        const { durationMinutes, originalInstant, ...feeding } = cardData;
+        await addFeedingRecord({ ...feeding, ...amounts, timestamp });
         showToast("喂养记录已存入 ✨");
       } else if (initialAction.type === "sleep") {
-        const baseDate = cardData.date || getLocalDateStr();
-        const startRaw = cardData.startTime || "12:00";
-        const endRaw = cardData.endTime || "13:30";
-
-        const startIso = startRaw.includes("T")
-          ? startRaw
-          : localTimeToUtcIso(startRaw, baseDate);
-
-        let endIso = endRaw.includes("T") ? endRaw : "";
-        if (!endIso) {
-          // If endTime <= startTime (e.g., overnight sleep 21:30 to 06:30), add 1 day to end date
-          const isCrossMidnight = !startRaw.includes("T") && !endRaw.includes("T") && endRaw <= startRaw;
-          const endDate = isCrossMidnight ? addDays(baseDate, 1) : baseDate;
-          endIso = localTimeToUtcIso(endRaw, endDate);
-        }
-
+        if (!interval) throw new Error("请核对入睡日期和时间");
         await addSleepRecord({
           ...cardData,
-          startTime: startIso,
-          endTime: endIso,
+          type: cardData.type || "day",
+          startTime: interval.startTime,
+          endTime: interval.endTime,
         });
         showToast("睡眠记录已存入 ✨");
       } else if (initialAction.type === "diaper") {
-        const timestamp = cardData.timestamp
-          ? (cardData.timestamp.includes("T") ? cardData.timestamp : localTimeToUtcIso(cardData.timestamp, cardData.date))
-          : (cardData.date ? localTimeToUtcIso("12:00", cardData.date) : new Date().toISOString());
-        await addDiaperRecord({
-          ...cardData,
-          timestamp,
-        });
+        if (!timestamp) throw new Error("请核对时间");
+        const { originalInstant, ...diaper } = cardData;
+        await addDiaperRecord({ ...diaper, timestamp });
         showToast("排便记录已存入 ✨");
       } else if (initialAction.type === "growth") {
         await addGrowthMeasurement(cardData);
@@ -194,7 +183,7 @@ export const AiActionCard: React.FC<AiActionCardProps> = ({ action: initialActio
       } else if (initialAction.type === "food") {
         await addFoodLogRecord({
           date: cardData.date || getLocalDateStr(),
-          time: cardData.time || hhmmNow(0),
+          time: cardData.time || getLocalTimeStr(),
           foods: Array.isArray(cardData.foods) ? cardData.foods : [],
           portion: cardData.portion || "most",
           acceptance: Number(cardData.acceptance) || 3,
@@ -218,21 +207,28 @@ export const AiActionCard: React.FC<AiActionCardProps> = ({ action: initialActio
           }),
         });
         if (!res.ok) throw new Error("保存食谱计划失败");
+        const recipe = await res.json();
+        if (!recipe?.id || recipe.babyId !== owner.babyId) throw new Error("食谱回执异常，请刷新核对");
+        invalidateCache("foodPlans");
+        window.dispatchEvent(new Event("baby:food-plans-updated"));
         showToast("辅食食谱已加入日程计划 🥗✨");
       } else if (initialAction.type === "vaccine") {
+        if (!vaccine) throw new Error("请先在疫苗页核实接种记录");
         const res = await fetch("/api/vaccines", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             babyId: baby?.id,
-            vaccineId: cardData.vaccineId,
-            name: cardData.name,
-            dose: cardData.dose || "第1剂",
-            completedDate: cardData.completedDate || getLocalDateStr(),
-            isCompleted: true,
+            ...vaccine,
+            clientId,
           }),
         });
         if (!res.ok) throw new Error("保存疫苗记录失败");
+        const { record } = await res.json();
+        if (!record?.id || record.babyId !== owner.babyId || record.recordStatus !== "completed") {
+          throw new Error("接种回执异常，请刷新核对");
+        }
+        window.dispatchEvent(new Event("baby:vaccines-updated"));
         showToast("疫苗接种记录已保存 💉✨");
       }
 
@@ -241,12 +237,15 @@ export const AiActionCard: React.FC<AiActionCardProps> = ({ action: initialActio
       useBabyStore.getState().refreshAll().catch(() => {});
       if (onSaved) onSaved();
     } catch (err: any) {
+      if (err instanceof QueuedRecordError) setQueued(true);
       showToast(err?.message || "保存失败，请稍后重试");
     } finally {
       setSaving(false);
     }
   };
 
+
+  if (queued) return <p role="status">已加入离线队列，联网后自动同步</p>;
 
   // Render Medical Report Action Card
   if (initialAction.type === "medical_report") {
@@ -273,7 +272,7 @@ export const AiActionCard: React.FC<AiActionCardProps> = ({ action: initialActio
             )}
           </div>
           <div className="flex items-center gap-1.5">
-            {!saved && (
+            {!saved && !saving && (
               <button
                 onClick={() => setIsEditing(!isEditing)}
                 className="text-[10px] text-amber-700 hover:text-amber-900 flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-100/60 hover:bg-amber-100 cursor-pointer"
@@ -407,13 +406,14 @@ export const AiActionCard: React.FC<AiActionCardProps> = ({ action: initialActio
 
   // Render Feeding Action Card
   if (initialAction.type === "feeding") {
-    const { type, amountMl, durationMinutes, notes, timestamp } = cardData;
+    const { type, amountMl, durationMinutes, notes } = cardData;
     const typeOptions: [string, string][] = [
       ["breast", "🤱 母乳"], ["formula", "🍼 配方"], ["bottle_breast", "🍼 瓶喂母乳"], ["mixed", "🔀 混合"],
     ];
     const typeLabel =
       type === "breast" ? "母乳亲喂" : type === "formula" ? "配方奶粉" : type === "bottle_breast" ? "瓶喂母乳" : type === "solid" ? "辅食" : "混合喂养";
-    const ready = Boolean(type) && (amountMl || durationMinutes);
+    const ready = Boolean(timestamp && amounts);
+    const nursing = type === "breast" || type === "mixed";
 
     return (
       <div className="my-2.5 p-3 bg-gradient-to-br from-sky-50/90 to-blue-50/40 rounded-2xl border border-sky-200/70 shadow-xs text-xs space-y-2">
@@ -422,7 +422,7 @@ export const AiActionCard: React.FC<AiActionCardProps> = ({ action: initialActio
             <span>🍼</span> 喂养记录确认
           </span>
           <div className="flex items-center gap-1.5">
-            {!saved && (
+            {!saved && !saving && (
               <button
                 onClick={() => setIsEditing(!isEditing)}
                 className="text-[10px] text-sky-700 hover:text-sky-900 flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-sky-100/60 hover:bg-sky-100 cursor-pointer"
@@ -437,46 +437,32 @@ export const AiActionCard: React.FC<AiActionCardProps> = ({ action: initialActio
           </div>
         </div>
 
-        <div className="flex flex-wrap gap-1.5">
-          {typeOptions.map(([v, l]) => (
-            <Chip key={v} active={type === v} onClick={() => setCardData({ ...cardData, type: v })}>{l}</Chip>
-          ))}
-        </div>
-
-        <div className="flex flex-wrap gap-1.5 items-center">
-          <span className="text-[10px] text-text-muted">奶量:</span>
-          {[60, 120, 150, 210].map((v) => (
-            <Chip key={v} active={Number(amountMl) === v} onClick={() => setCardData({ ...cardData, amountMl: v })}>
-              {v}ml
-            </Chip>
-          ))}
-          {!amountMl && <span className="text-[10px] text-text-muted">（或在下方微调输入）</span>}
-        </div>
-
-        <div className="flex flex-col gap-1.5">
-          <span className="text-[10px] text-text-muted">时间：</span>
-          <TimePresetChips onPick={(hhmm) => setCardData({ ...cardData, timestamp: hhmm })} />
-        </div>
-
-        <div className="flex items-center justify-between bg-white/85 p-2 rounded-xl text-text-secondary text-[11px]">
-          {isEditing ? (
-            <div className="flex items-center gap-2 w-full">
-              <span className="shrink-0">奶量(ml):</span>
-              <input
-                type="number"
-                value={amountMl || ""}
-                onChange={(e) => setCardData({ ...cardData, amountMl: Number(e.target.value) })}
-                className="w-20 px-2 py-0.5 bg-slate-50 border border-sky-300 rounded font-bold"
-              />
-            </div>
-          ) : (
-            <>
-              {amountMl && <span>奶量：<strong className="text-sky-700 font-bold">{amountMl} ml</strong></span>}
-              {durationMinutes && <span>时长：<strong className="text-sky-700 font-bold">{durationMinutes} 分钟</strong></span>}
-              {timestamp && <span>时间：{formatCardTime(timestamp)}</span>}
-            </>
-          )}
-        </div>
+        <fieldset disabled={saved || saving} className="space-y-2">
+          <div className="flex flex-wrap gap-1.5">
+            {typeOptions.map(([v, l]) => (
+              <Chip key={v} active={type === v} onClick={() => setCardData({ ...cardData, type: v })}>{l}</Chip>
+            ))}
+          </div>
+          {type !== "breast" && <div className="flex flex-wrap gap-1.5 items-center">
+            <span>奶量</span>
+            {[60, 120, 150, 210].map(v => (
+              <Chip key={v} active={Number(amountMl) === v} onClick={() => setCardData({ ...cardData, amountMl: v })}>{v}ml</Chip>
+            ))}
+            {isEditing ? <input aria-label="奶量 (ml)" type="number" className="w-20" value={amountMl || ""}
+              onChange={e => setCardData({ ...cardData, amountMl: Number(e.target.value) })} /> : <strong>{amountMl || "待填"} ml</strong>}
+          </div>}
+          {nursing && <div className="flex flex-wrap items-center gap-2">
+            {Number(durationMinutes) > 0 && !cardData.leftMinutes && !cardData.rightMinutes &&
+              <span>共 {Number(durationMinutes)} 分钟，请核对左右侧</span>}
+            {["leftMinutes", "rightMinutes"].map(key => <label key={key}>
+              {key === "leftMinutes" ? "左" : "右"}
+              <input className="w-14 rounded border ml-1" type="number" min="0" max="180" value={cardData[key] ?? ""}
+                onChange={e => setCardData({ ...cardData, [key]: e.target.value })} /> 分钟
+            </label>)}
+          </div>}
+          <TimePresetChips onPick={d => setCardData({ ...cardData, date: getLocalDateStr(d), timestamp: getLocalTimeStr(d), originalInstant: d.toISOString() })} />
+          {timeFields}
+        </fieldset>
         {notes && <p className="text-[10px] text-text-muted px-1">备注：{notes}</p>}
 
         <button
@@ -500,17 +486,10 @@ export const AiActionCard: React.FC<AiActionCardProps> = ({ action: initialActio
 
   // Render Sleep Action Card
   if (initialAction.type === "sleep") {
-    // 时间缺失时给合理默认（入睡=30分钟前，醒来=现在）
-    const startT = cardData.startTime || hhmmNow(30);
-    const endT = cardData.endTime || hhmmNow(0);
-    const durMin = (() => {
-      const [sh, sm] = String(startT).split(":").map(Number);
-      const [eh, em] = String(endT).split(":").map(Number);
-      let d = eh * 60 + em - (sh * 60 + sm);
-      if (d <= 0) d += 24 * 60; // 跨夜
-      return d;
-    })();
-    const ready = Boolean(startT && endT) && durMin > 0 && durMin <= 20 * 60;
+    const startT = cardData.startTime;
+    const endT = cardData.endTime;
+    const durMin = interval?.minutes ?? 0;
+    const ready = Boolean(interval);
     const { type, notes } = cardData;
     return (
       <div className="my-2.5 p-3 bg-gradient-to-br from-indigo-50/90 to-purple-50/40 rounded-2xl border border-indigo-200/70 shadow-xs text-xs space-y-2">
@@ -519,7 +498,7 @@ export const AiActionCard: React.FC<AiActionCardProps> = ({ action: initialActio
             <span>😴</span> 睡眠记录确认
           </span>
           <div className="flex items-center gap-1.5">
-            {!saved && (
+            {!saved && !saving && (
               <button
                 onClick={() => setIsEditing(!isEditing)}
                 className="text-[10px] text-indigo-700 hover:text-indigo-900 flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-indigo-100/60 hover:bg-indigo-100 cursor-pointer"
@@ -534,6 +513,7 @@ export const AiActionCard: React.FC<AiActionCardProps> = ({ action: initialActio
           </div>
         </div>
 
+        <fieldset disabled={saved || saving} className="contents">
         <div className="flex flex-wrap gap-1.5 items-center">
           <span className="text-[10px] text-text-muted">时长：</span>
           <span className="px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold">
@@ -546,6 +526,12 @@ export const AiActionCard: React.FC<AiActionCardProps> = ({ action: initialActio
           </div>
         </div>
 
+        <label className="flex items-center gap-2 text-text-secondary">
+          入睡日期
+          <input type="date" value={cardData.date} disabled={saved || saving}
+            onChange={e => setCardData({ ...cardData, date: e.target.value })} />
+          {interval && interval.endDate !== cardData.date && <span>次日醒来</span>}
+        </label>
         {/* 常驻时间修正（AI 没给/给错都能直接改） */}
         <div className="grid grid-cols-2 gap-2">
           <label className="flex items-center gap-1.5 bg-white/85 rounded-xl px-2 py-1.5 text-[11px] text-text-secondary">
@@ -595,11 +581,9 @@ export const AiActionCard: React.FC<AiActionCardProps> = ({ action: initialActio
         </div>
         {notes && <p className="text-[10px] text-text-muted px-1">备注：{notes}</p>}
 
+        </fieldset>
         <button
-          onClick={() => {
-            setCardData((prev: any) => ({ ...prev, startTime: prev.startTime || startT, endTime: prev.endTime || endT }));
-            handleConfirmSave();
-          }}
+          onClick={handleConfirmSave}
           disabled={saved || saving || !ready}
           title={!ready ? "请检查入睡/醒来时间" : undefined}
           className={`w-full py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1 transition-all ${
@@ -619,7 +603,7 @@ export const AiActionCard: React.FC<AiActionCardProps> = ({ action: initialActio
 
   // Render Diaper Action Card
   if (initialAction.type === "diaper") {
-    const { type, poopColor, poopConsistency, notes, timestamp } = cardData;
+    const { type, poopColor, poopConsistency, notes } = cardData;
     const typeLabel = type === "pee" ? "💧 尿尿" : type === "poop" ? "💩 便便" : "💧💩 尿+便";
     return (
       <div className="my-2.5 p-3 bg-gradient-to-br from-amber-50/90 to-yellow-50/40 rounded-2xl border border-amber-200/70 shadow-xs text-xs space-y-2">
@@ -634,13 +618,13 @@ export const AiActionCard: React.FC<AiActionCardProps> = ({ action: initialActio
         <div className="bg-white/85 p-2 rounded-xl text-text-secondary text-[11px] flex items-center justify-between">
           {poopColor && <span>颜色：{poopColor}</span>}
           {poopConsistency && <span>形态：{poopConsistency}</span>}
-          {timestamp && <span>时间：{formatCardTime(timestamp)}</span>}
+          {timeFields}
         </div>
         {notes && <p className="text-[10px] text-text-muted px-1">备注：{notes}</p>}
 
         <button
           onClick={handleConfirmSave}
-          disabled={saved || saving}
+          disabled={saved || saving || !timestamp}
           className={`w-full py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1 transition-all cursor-pointer ${
             saved
               ? "bg-emerald-500 text-white cursor-default"
@@ -664,7 +648,7 @@ export const AiActionCard: React.FC<AiActionCardProps> = ({ action: initialActio
             <span>📈</span> 生长测量记录确认
           </span>
           <div className="flex items-center gap-1.5">
-            {!saved && (
+            {!saved && !saving && (
               <button
                 onClick={() => setIsEditing(!isEditing)}
                 className="text-[10px] text-emerald-700 hover:text-emerald-900 flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-100/60 hover:bg-emerald-100 cursor-pointer"
@@ -821,12 +805,13 @@ export const AiActionCard: React.FC<AiActionCardProps> = ({ action: initialActio
           <span className="font-bold text-sky-900 flex items-center gap-1.5">
             <span>💉</span> 疫苗接种确认
           </span>
-          <span className="text-[10px] text-sky-800 font-semibold">{cardData.completedDate || getLocalDateStr()}</span>
+          <span className="text-[10px] text-sky-800 font-semibold">{vaccine?.completedDate || "接种日期待核对"}</span>
         </div>
-        <p className="font-bold text-[12px] text-sky-950">{cardData.name} {cardData.dose || "第1剂"}</p>
+        <p className="font-bold text-[12px] text-sky-950">{vaccine?.name || String(cardData.name || "")} {vaccine?.dose || "剂次待核对"}</p>
+        {!vaccine && <p>未确认实际接种日期或接种状态，请在疫苗页核对后录入。</p>}
         <button
           onClick={handleConfirmSave}
-          disabled={saved || saving}
+          disabled={saved || saving || !vaccine}
           className={`w-full py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1 transition-all ${
             saved
               ? "bg-emerald-500 text-white cursor-default"

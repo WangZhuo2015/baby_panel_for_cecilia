@@ -52,6 +52,7 @@ import { AiActionCard, ActionCardData } from "@/components/ui/AiActionCard";
 import { VoiceRecordingBar } from "@/components/ui/VoiceRecordingBar";
 import { useToast } from "@/components/ui/Toast";
 import { compressImageForOcr } from "@/lib/upload";
+import { isChatPreview } from "@/lib/chat-images";
 import { ChatGPTPlanControls } from "@/components/ui/ChatGPTPlanControls";
 import type { ChatControlReadiness } from "@/components/ui/ChatGPTPlanControls";
 import { LlmModelLabel } from "@/components/ui/LlmModelLabel";
@@ -226,6 +227,7 @@ function mapPersistedChatMessages(rawMessages: any[]): Message[] {
       try { const parsed = JSON.parse(m.image); imgs = Array.isArray(parsed) ? parsed : [m.image]; }
       catch { imgs = [m.image]; }
     }
+    imgs = imgs.filter(isChatPreview);
     const metadata = parseToolMetadata(m.tools ?? m.toolsJson);
     const isUser = m.role === "user";
     const turn = metadata.turn;
@@ -516,6 +518,16 @@ export const QuickAiModal: React.FC<QuickAiModalProps> = ({
 
   const [inputText, setInputText] = useState("");
   const [selectedImages, setSelectedImages] = useState<string[]>([]);
+  const [imageLimit, setImageLimit] = useState(1);
+  useEffect(() => {
+    if (!isOpen) return;
+    const controller = new AbortController();
+    void fetch("/api/app-config", { signal: controller.signal, cache: "no-store" })
+      .then(response => response.ok ? response.json() : null)
+      .then(config => { if (!controller.signal.aborted) setImageLimit(config?.chatImageLimit === 6 ? 6 : 1); })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [isOpen]);
   const [uploadingImage, setUploadingImage] = useState(false);
   const [loading, setLoading] = useState(false);
   const [chatReadiness, setChatReadiness] = useState<ChatControlReadiness>({ ready: false, message: "正在加载模型配置…" });
@@ -597,46 +609,10 @@ export const QuickAiModal: React.FC<QuickAiModalProps> = ({
     };
   }, [isOpen, babyId, fetchSessions]);
 
-  const loadSessionDetail = async (targetId: string) => {
-    const summary = sessionList.find((session) => session.id === targetId);
-    if (summary && summary.contextType) {
-      setCurrentContextType(summary.contextType as AiContextType);
-    }
-    try {
-      const query = new URLSearchParams();
-      if (baby?.id) query.set("babyId", baby.id);
-      query.set("contextType", summary?.contextType || currentContextType);
-      const res = await fetch(`/api/ai/sessions/${targetId}?${query.toString()}`);
-      if (!res.ok) throw new Error("加载历史对话失败");
-      const data = await res.json();
-      const s = data.session;
-      setSessionId(s.id);
-      sessionIdRef.current = s.id;
-      setSessionTitle(s.title);
-      if (s.messages && s.messages.length > 0) {
-        const mappedMessages = mapPersistedChatMessages(s.messages);
-
-        if (data.activeRun && data.activeRun.status === "running") {
-          mappedMessages.push({
-            id: `ai_active_${Date.now()}`,
-            role: "assistant",
-            content: data.activeRun.fullText || "正在思考与记录中...",
-            timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-            isStreaming: true,
-            tools: Array.isArray(data.activeRun.toolTraces) ? data.activeRun.toolTraces : [],
-          });
-          setLoading(true);
-        } else {
-          setLoading(false);
-        }
-
-        setMessages(mappedMessages);
-      }
-      setShowHistory(false);
-      setActiveTab("chat");
-    } catch (err: any) {
-      showToast(err?.message || "加载历史对话失败");
-    }
+  const detailControllerRef = useRef<AbortController | null>(null);
+  const loadSessionDetail = (targetId: string) => {
+    const summary = sessionList.find(session => session.id === targetId);
+    void syncSessionState(targetId, (summary?.contextType || currentContextType) as AiContextType);
   };
 
   const handleCancelGeneration = async () => {
@@ -654,6 +630,7 @@ export const QuickAiModal: React.FC<QuickAiModalProps> = ({
         });
       } catch {}
     }
+    if (sessionIdRef.current !== sid || abortControllerRef.current) return;
     setLoading(false);
     setMessages((prev) =>
       prev.map((msg) => (msg.isStreaming ? { ...msg, isStreaming: false } : msg))
@@ -661,6 +638,7 @@ export const QuickAiModal: React.FC<QuickAiModalProps> = ({
   };
 
   const startNewSession = () => {
+    detailControllerRef.current?.abort();
     const sid = sessionIdRef.current;
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
@@ -675,6 +653,7 @@ export const QuickAiModal: React.FC<QuickAiModalProps> = ({
     }
     setLoading(false);
     setSessionId(null);
+    sessionIdRef.current = null;
     setSessionTitle(null);
     const welcome: Message = {
       id: "welcome",
@@ -808,6 +787,7 @@ export const QuickAiModal: React.FC<QuickAiModalProps> = ({
     let accumulatedText = "";
     const update = (change: (message: Message) => Message) => setMessages((previous) => previous.map((message) => message.id === input.assistantId ? change(message) : message));
     const applyEvent = (event: Record<string, unknown>) => {
+      if (input.signal.aborted || sessionIdRef.current !== input.sessionId) return;
       if (event.session && typeof event.session === "object") {
         const session = event.session as { id?: unknown; title?: unknown };
         if (typeof session.id === "string") {
@@ -910,6 +890,8 @@ export const QuickAiModal: React.FC<QuickAiModalProps> = ({
         }
       }
     } finally {
+      if (abortControllerRef.current?.signal !== input.signal) return;
+      abortControllerRef.current = null;
       setLoading(false);
       loadingRef.current = false;
       useBabyStore.getState().refreshAll().catch(() => {});
@@ -935,6 +917,7 @@ export const QuickAiModal: React.FC<QuickAiModalProps> = ({
       }
       const controller = new AbortController();
       abortControllerRef.current = controller;
+      detailControllerRef.current?.abort();
       loadingRef.current = true;
       setLoading(true);
 
@@ -949,6 +932,7 @@ export const QuickAiModal: React.FC<QuickAiModalProps> = ({
             body: JSON.stringify({ babyId: baby.id, title: promptText.slice(0, 24) || "新对话", contextType: targetContext }),
           });
           const value = await response.json().catch(() => ({}));
+          if (controller.signal.aborted) return;
           if (!response.ok) throw new Error(value.error || "无法创建对话，请重试");
           const created = value.session || value.data?.session || value;
           if (typeof created.id !== "string") throw new Error("服务器没有返回对话标识");
@@ -958,6 +942,7 @@ export const QuickAiModal: React.FC<QuickAiModalProps> = ({
           setSessionTitle(typeof created.title === "string" ? created.title : promptText.slice(0, 24));
         }
       } catch (error) {
+        if (controller.signal.aborted) return;
         loadingRef.current = false; setLoading(false);
         showToast(error instanceof Error ? error.message : "无法创建对话，请重试");
         return;
@@ -1024,6 +1009,7 @@ export const QuickAiModal: React.FC<QuickAiModalProps> = ({
       retryContextDetailAvailable: failedMessage.retryContextDetailAvailable,
     };
     setMessages((previous) => [...previous, retryMessage]);
+    detailControllerRef.current?.abort();
     loadingRef.current = true; setLoading(true); setActiveTab("chat");
     const controller = new AbortController(); abortControllerRef.current?.abort(); abortControllerRef.current = controller;
     await executeChatTurn({
@@ -1058,18 +1044,14 @@ export const QuickAiModal: React.FC<QuickAiModalProps> = ({
     return mapPersistedChatMessages(rawMessages);
   }, []);
 
-  const isResumingRef = useRef(false);
 
   const resumeActiveStream = useCallback(
     async (
       sid: string,
       activeAiId: string,
       initialText: string,
-      initialTools: ToolTrace[] = []
+      context: AiContextType
     ) => {
-      if (isResumingRef.current) return;
-      isResumingRef.current = true;
-
       if (abortControllerRef.current) {
         abortControllerRef.current.abort();
       }
@@ -1087,6 +1069,7 @@ export const QuickAiModal: React.FC<QuickAiModalProps> = ({
           signal: controller.signal,
         });
         await consumeChatEventStream(res, (event) => {
+          if (controller.signal.aborted) return;
           if (typeof event.text === "string") {
             accumulatedText = event.replay === true ? event.text : accumulatedText + event.text;
             setMessages((previous) => previous.map((message) => message.id === activeAiId ? { ...message, content: accumulatedText, isStreaming: true } : message));
@@ -1114,19 +1097,20 @@ export const QuickAiModal: React.FC<QuickAiModalProps> = ({
         });
         setMessages((previous) => previous.map((message) => message.id === activeAiId ? { ...message, isStreaming: false, turnStatus: "completed" } : message));
 
+        if (controller.signal.aborted) return;
         // Stream completed normally, pull finalized messages from DB
         const query = new URLSearchParams();
         if (baby?.id) query.set("babyId", baby.id);
-        query.set("contextType", currentContextType);
-        const detailRes = await fetch(`/api/ai/sessions/${sid}?${query.toString()}`);
+        query.set("contextType", context);
+        const detailRes = await fetch(`/api/ai/sessions/${sid}?${query.toString()}`, { signal: controller.signal });
         if (detailRes.ok) {
           const detailData = await detailRes.json();
-          if (detailData.session?.messages) {
+          if (!controller.signal.aborted && detailData.session?.id === sid && detailData.session.babyId === baby?.id && detailData.session.messages) {
             setMessages(mapDbMessages(detailData.session.messages));
           }
         }
       } catch (err: unknown) {
-        if (err instanceof Error && err.name === "AbortError") {
+        if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
           return;
         }
         const details = err instanceof ChatStreamError ? err.details : {};
@@ -1138,37 +1122,53 @@ export const QuickAiModal: React.FC<QuickAiModalProps> = ({
         try {
           const query = new URLSearchParams();
           if (baby?.id) query.set("babyId", baby.id);
-          query.set("contextType", currentContextType);
-          const detailRes = await fetch(`/api/ai/sessions/${sid}?${query.toString()}`);
+          query.set("contextType", context);
+          const detailRes = await fetch(`/api/ai/sessions/${sid}?${query.toString()}`, { signal: controller.signal });
           if (detailRes.ok) {
             const detailData = await detailRes.json();
-            if (detailData.session?.messages) {
+            if (!controller.signal.aborted && detailData.session?.id === sid && detailData.session.babyId === baby?.id && detailData.session.messages) {
               setMessages(mapDbMessages(detailData.session.messages));
             }
           }
         } catch {}
       } finally {
-        isResumingRef.current = false;
+        if (abortControllerRef.current !== controller) return;
+        abortControllerRef.current = null;
         setLoading(false);
         useBabyStore.getState().refreshAll().catch(() => {});
         fetchSessions();
       }
     },
-    [baby?.id, currentContextType, fetchSessions, mapDbMessages]
+    [baby?.id, fetchSessions, mapDbMessages]
   );
 
   const syncSessionState = useCallback(
-    async (sid: string) => {
+    async (sid: string, selectedContext?: AiContextType) => {
+      if (!baby?.id || (!selectedContext && (loadingRef.current || detailControllerRef.current))) return;
+      detailControllerRef.current?.abort();
+      const controller = new AbortController();
+      detailControllerRef.current = controller;
+      const context = selectedContext || currentContextType;
       try {
-        const query = new URLSearchParams();
-        if (baby?.id) query.set("babyId", baby.id);
-        query.set("contextType", currentContextType);
-        const res = await fetch(`/api/ai/sessions/${sid}?${query.toString()}`);
-        if (!res.ok) return;
+        const query = new URLSearchParams({ babyId: baby.id, contextType: context });
+        const res = await fetch(`/api/ai/sessions/${sid}?${query.toString()}`, { signal: controller.signal });
+        if (!res.ok) throw new Error("加载历史对话失败");
         const data = await res.json();
+        if (controller.signal.aborted || useBabyStore.getState().baby?.id !== baby.id ||
+            (!selectedContext && sid !== sessionIdRef.current)) return;
         const s = data.session;
-        if (!s) return;
-
+        if (s?.id !== sid || s.babyId !== baby.id || s.contextType !== context) throw new Error("对话范围不匹配");
+        if (selectedContext) {
+          abortControllerRef.current?.abort();
+          abortControllerRef.current = null;
+          setCurrentContextType(context);
+          setSessionId(sid);
+          sessionIdRef.current = sid;
+          setSessionTitle(s.title);
+          setSelectedImages([]);
+          setShowHistory(false);
+          setActiveTab("chat");
+        }
         const mapped: Message[] = mapDbMessages(s.messages || []);
 
         if (data.activeRun && data.activeRun.status === "running") {
@@ -1187,19 +1187,21 @@ export const QuickAiModal: React.FC<QuickAiModalProps> = ({
             sid,
             activeAiId,
             data.activeRun.fullText || "",
-            Array.isArray(data.activeRun.toolTraces) ? data.activeRun.toolTraces : []
+            context
           );
           return;
         } else {
           setLoading(false);
         }
 
-        if (mapped.length > 0) {
-          setMessages(mapped);
-        }
-      } catch {}
+        setMessages(mapped);
+      } catch {
+        if (!controller.signal.aborted && selectedContext) showToast("加载历史对话失败");
+      } finally {
+        if (detailControllerRef.current === controller) detailControllerRef.current = null;
+      }
     },
-    [baby?.id, currentContextType, mapDbMessages, resumeActiveStream]
+    [baby?.id, currentContextType, mapDbMessages, resumeActiveStream, showToast]
   );
 
   const prevScopeRef = useRef<{ contextType: string; babyId: string | null }>({
@@ -1218,6 +1220,11 @@ export const QuickAiModal: React.FC<QuickAiModalProps> = ({
     };
 
     if (isScopeChanged) {
+      detailControllerRef.current?.abort();
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+      loadingRef.current = false;
+      setLoading(false);
       setSessionId(null);
       sessionIdRef.current = null;
       setSessionTitle(null);
@@ -1257,6 +1264,12 @@ export const QuickAiModal: React.FC<QuickAiModalProps> = ({
   }, [isOpen, initialContextType, babyId]);
 
   useEffect(() => {
+    if (!isOpen) {
+      detailControllerRef.current?.abort();
+      detailControllerRef.current = null;
+      setLoading(false);
+      loadingRef.current = false;
+    }
     if (!isOpen && abortControllerRef.current) {
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
@@ -1265,6 +1278,7 @@ export const QuickAiModal: React.FC<QuickAiModalProps> = ({
 
   useEffect(() => {
     return () => {
+      detailControllerRef.current?.abort();
       if (abortControllerRef.current) {
         abortControllerRef.current.abort();
         abortControllerRef.current = null;
@@ -1301,7 +1315,7 @@ export const QuickAiModal: React.FC<QuickAiModalProps> = ({
     const files = Array.from(e.target.files || []);
     if (files.length === 0) return;
 
-    const maxAllowed = 6;
+    const maxAllowed = imageLimit;
     const currentCount = selectedImagesRef.current.length;
     const availableSlots = maxAllowed - currentCount;
 
@@ -1316,15 +1330,16 @@ export const QuickAiModal: React.FC<QuickAiModalProps> = ({
       showToast(`单次最多 ${maxAllowed} 张，已自动选择前 ${availableSlots} 张`);
     }
 
+    const uploadBabyId = baby?.id;
+    if (!uploadBabyId) { showToast("请先选择宝宝档案"); return; }
     setUploadingImage(true);
     try {
       const uploadPromises = filesToProcess.map(async (file) => {
         const compressed = await compressImageForOcr(file);
         const formData = new FormData();
         formData.append("file", compressed);
-        const uploadBabyId = useBabyStore.getState().baby?.id;
-        if (uploadBabyId) formData.append("babyId", uploadBabyId);
-        const res = await fetch("/api/medical/upload", {
+        formData.append("babyId", uploadBabyId);
+        const res = await fetch("/api/medical/upload?purpose=ai_input", {
           method: "POST",
           body: formData,
         });
@@ -1333,10 +1348,12 @@ export const QuickAiModal: React.FC<QuickAiModalProps> = ({
           throw new Error(err.error || "上传图片失败");
         }
         const data = await res.json();
-        return data.imageUrl as string;
+        if (!isChatPreview(data.imageUrl)) throw new Error("图片地址无效，请重新上传");
+        return data.imageUrl;
       });
 
       const uploadedUrls = await Promise.all(uploadPromises);
+      if (useBabyStore.getState().baby?.id !== uploadBabyId) return;
       const updatedImages = [...selectedImagesRef.current, ...uploadedUrls];
       setSelectedImages(updatedImages);
 
@@ -1804,7 +1821,7 @@ export const QuickAiModal: React.FC<QuickAiModalProps> = ({
                                 return (
                                   <div
                                     className="rounded-xl overflow-hidden max-w-[220px] border border-white/30 shadow-xs cursor-pointer hover:opacity-95"
-                                    onClick={() => window.open(imgs[0], "_blank")}
+                                    onClick={() => isChatPreview(imgs[0]) && window.open(imgs[0], "_blank", "noopener,noreferrer")}
                                   >
                                     <Image
                                       src={imgs[0]}
@@ -1823,7 +1840,7 @@ export const QuickAiModal: React.FC<QuickAiModalProps> = ({
                                     <div
                                       key={i}
                                       className="aspect-square rounded-lg overflow-hidden cursor-pointer hover:opacity-90 bg-black/20"
-                                      onClick={() => window.open(imgUrl, "_blank")}
+                                      onClick={() => isChatPreview(imgUrl) && window.open(imgUrl, "_blank", "noopener,noreferrer")}
                                     >
                                       <Image
                                         src={imgUrl}
@@ -2062,16 +2079,16 @@ export const QuickAiModal: React.FC<QuickAiModalProps> = ({
                         </button>
                       </div>
                     ))}
-                    {selectedImages.length < 6 && (
+                    {selectedImages.length < imageLimit && (
                       <button
                         type="button"
                         disabled={uploadingImage}
                         onClick={() => fileInputRef.current?.click()}
                         className="w-11 h-11 rounded-xl border-2 border-dashed border-primary/40 hover:border-primary text-primary flex flex-col items-center justify-center shrink-0 hover:bg-primary-light/30 transition-all cursor-pointer"
-                        title="继续添加图片（最多6张）"
+                        title={`继续添加图片（最多${imageLimit}张）`}
                       >
                         <Plus size={14} />
-                        <span className="text-[8px] font-bold">{selectedImages.length}/6</span>
+                        <span className="text-[8px] font-bold">{selectedImages.length}/{imageLimit}</span>
                       </button>
                     )}
                   </div>
@@ -2098,7 +2115,7 @@ export const QuickAiModal: React.FC<QuickAiModalProps> = ({
                       ref={fileInputRef}
                       type="file"
                       accept="image/*"
-                      multiple
+                      multiple={imageLimit > 1}
                       className="hidden"
                       onChange={(e) => handleImageSelect(e)}
                     />
@@ -2108,7 +2125,7 @@ export const QuickAiModal: React.FC<QuickAiModalProps> = ({
                       disabled={loading || uploadingImage || !chatReadiness.ready}
                       onClick={() => fileInputRef.current?.click()}
                       className="w-10 h-10 rounded-2xl bg-slate-100 dark:bg-card hover:bg-primary-light text-text-secondary hover:text-primary flex items-center justify-center border border-primary/15 transition-all shrink-0 active:scale-95 cursor-pointer disabled:opacity-40 btn-press relative"
-                      title="拍照 / 上传化验单或图片（支持一次选择多张）"
+                      title={`拍照 / 上传化验单或图片（每次最多${imageLimit}张）`}
                     >
                       {uploadingImage ? (
                         <Loader2 size={16} className="animate-spin text-primary" />
@@ -2329,7 +2346,7 @@ export const QuickAiModal: React.FC<QuickAiModalProps> = ({
                 ref={visionInputRef}
                 type="file"
                 accept="image/*"
-                multiple
+                multiple={imageLimit > 1}
                 className="hidden"
                 onChange={(e) => {
                   let promptText = "请帮我解读这张单据并提取结构化指标";

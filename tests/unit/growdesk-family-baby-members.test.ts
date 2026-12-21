@@ -146,3 +146,90 @@ test("baby member mutations stop at CSRF/session/id validation before upstream",
     assert.equal(calls.length, 0);
   });
 });
+
+function familyRequest(method: string, body: unknown) {
+  return new Request("https://test.invalid/api/family", {
+    method,
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+test("family management methods are enabled for both GrowDesk backends", () => {
+  for (const backend of ["typescript", "go"] as const) {
+    for (const method of ["POST", "PATCH"]) assert.ok(isBridgedMethod("/api/family", method, backend));
+    for (const method of ["GET", "PATCH", "DELETE"]) assert.ok(isBridgedMethod("/api/family/members", method, backend));
+    assert.equal(isBridgedMethod("/api/family", "DELETE", backend), false);
+    assert.equal(isBridgedMethod("/api/family/members", "POST", backend), false);
+  }
+});
+
+test("family writes send only the trimmed name with the authenticated token", async () => {
+  const family = { id: familyId, name: "test_family_new" };
+  for (const method of ["POST", "PATCH"]) {
+    const { endpoints, calls } = makeEndpoints({ result: { ...family, extra: 42 } });
+    const response = await endpoints.familySettings(familyRequest(method, {
+      familyId, name: " test_family_new ", userId: memberId, role: "admin", accessToken: "ignored",
+    }));
+    assert.equal(response.status, method === "POST" ? 201 : 200);
+    assert.deepEqual(await response.json(), { family });
+    assert.deepEqual(calls, [{
+      path: method === "POST" ? "/api/v1/families" : `/api/v1/families/${familyId}`,
+      options: { method, accessToken: session.accessToken, body: { name: family.name } },
+    }]);
+  }
+});
+
+test("role changes, removal and leaving address the target user with the caller's session", async () => {
+  for (const [method, userId, role] of [
+    ["PATCH", memberId, "admin"], ["PATCH", adminId, "member"],
+    ["DELETE", memberId, undefined], ["DELETE", adminId, undefined],
+  ] as const) {
+    const result = method === "DELETE" ? { removed: true } : { success: true };
+    const { endpoints, calls } = makeEndpoints({ result });
+    const response = await endpoints.familyMemberChange(familyRequest(method, { familyId, userId, role }));
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { success: true });
+    assert.deepEqual(calls, [{
+      path: `/api/v1/families/${familyId}/members/${userId}`,
+      options: { method, accessToken: session.accessToken, ...(role ? { body: { role } } : {}) },
+    }]);
+  }
+});
+
+test("family writes stop before transport on invalid request, missing session or CSRF denial", async () => {
+  const { endpoints, calls } = makeEndpoints();
+  for (const name of ["  ", "x".repeat(101)]) {
+    assert.equal((await endpoints.familySettings(familyRequest("POST", { name }))).status, 400);
+  }
+  assert.equal((await endpoints.familySettings(familyRequest("PATCH", { name: "test_family" }))).status, 400);
+  assert.equal((await endpoints.familyMemberChange(familyRequest("PATCH", { familyId, userId: memberId, role: "viewer" }))).status, 400);
+  assert.equal((await endpoints.familyMemberChange(familyRequest("DELETE", { familyId, userId: "../" }))).status, 400);
+  assert.equal(calls.length, 0);
+  for (const key of ["familySettings", "familyMemberChange"] as const) {
+    const request = () => familyRequest("PATCH", { familyId, userId: memberId, name: "test_family", role: "admin" });
+    const guest = makeEndpoints({ session: null });
+    assert.equal((await guest.endpoints[key](request())).status, 401);
+    assert.equal(guest.calls.length, 0);
+    const blocked = makeEndpoints({ csrf: new Response(null, { status: 403 }) });
+    assert.equal((await blocked.endpoints[key](request())).status, 403);
+    assert.equal(blocked.calls.length, 0);
+  }
+});
+
+test("family member bridge preserves conflict codes and explains admin protection", async () => {
+  for (const code of ["LAST_FAMILY_ADMIN_PROTECTION", "LAST_BABY_ADMIN_PROTECTION"]) {
+    const api = createIdentityEndpoints({
+      resolveSession: async () => session,
+      verifyCsrf: () => null,
+      fetchApi: async () => ({ ok: false, status: 409, error: { code, message: "upstream conflict" } }),
+    });
+    const response = await api.familyMemberChange(familyRequest("DELETE", { familyId, userId: adminId }));
+    assert.equal(response.status, 409);
+    const body = await response.json();
+    assert.equal(body.code, code);
+    assert.match(body.error, code.includes("FAMILY") ? /家庭管理员/ : /宝宝/);
+  }
+  const { endpoints } = makeEndpoints({ result: { success: true } });
+  assert.equal((await endpoints.familyMemberChange(familyRequest("DELETE", { familyId, userId: adminId }))).status, 502);
+});

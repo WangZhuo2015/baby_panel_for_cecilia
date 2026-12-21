@@ -55,3 +55,17 @@ export async function GET(request: Request) {
     );
   }
 }
+
+export async function PATCH(request: Request) {
+  if (!GROWDESK_CONFIG.enabled) {
+    return NextResponse.json({ error: "家庭管理功能未启用" }, { status: 404 });
+  }
+  return growdeskIdentityEndpoints.familyMemberChange(request);
+}
+
+export async function DELETE(request: Request) {
+  if (!GROWDESK_CONFIG.enabled) {
+    return NextResponse.json({ error: "家庭管理功能未启用" }, { status: 404 });
+  }
+  return growdeskIdentityEndpoints.familyMemberChange(request);
+}

@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { AlertTriangle, BookOpen, CalendarDays, CheckCircle2, ClipboardList, Pencil, Plus, Search, Shield, Syringe, Trash2 } from 'lucide-react'
 import { AppHeader, CuteCard, SegmentControl } from '@/components/ui'
 import DataVersionBadge from '@/components/ui/DataVersionBadge'
+import { HealthNavigation } from '@/components/health/HealthNavigation'
 import { VaccineRecordForm, type VaccineProductOption } from '@/components/health/VaccineRecordForm'
 import { useBabyStore } from '@/stores/useBabyStore'
 import { useRecordIdentityReady } from '@/lib/hooks/useRecordIdentityReady'
@@ -133,8 +134,13 @@ export default function VaccinesPage() {
     setDeleteId(null)
     setError(null)
     setMessage(null)
-    void loadRecords(controller.signal)
-    return () => controller.abort()
+    const refresh = () => void loadRecords(controller.signal)
+    refresh()
+    window.addEventListener("baby:vaccines-updated", refresh)
+    return () => {
+      window.removeEventListener("baby:vaccines-updated", refresh)
+      controller.abort()
+    }
   }, [loadRecords])
 
   const openEditor = (status: VaccineRecordStatus, record?: VaccineLedgerRecord, product?: Vaccine) => {
@@ -206,10 +212,8 @@ export default function VaccinesPage() {
     <div className="mx-auto min-h-screen max-w-5xl bg-bg pb-36 workbench:pb-12">
       <AppHeader title="疫苗接种本" onRefresh={async () => { await Promise.allSettled([loadCatalog(), loadRecords()]) }} refreshing={loading} />
       <div className="space-y-4 px-4 pt-3">
-        <div className="flex items-center justify-between gap-3 text-sm text-text-secondary">
-          <p className="min-w-0 truncate font-semibold">{baby?.nickname ?? '宝宝'}的接种记录</p>
-          <Link href="/health/medical" className="shrink-0 py-3 text-primary">化验与体检</Link>
-        </div>
+        <HealthNavigation current="/health/vaccines" />
+        <p className="truncate text-sm font-semibold text-text-secondary">{baby?.nickname ?? '宝宝'}的接种记录</p>
         <CuteCard variant="gradient" className="space-y-4">
           <div className="flex items-start gap-3">
             <span className="rounded-2xl bg-card p-3 text-primary"><ClipboardList size={24} /></span>
