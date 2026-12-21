@@ -2,9 +2,11 @@ function forbidden(error: string, code: string): Response {
   return Response.json({ error, code }, { status: 403, headers: { "Cache-Control": "no-store" } });
 }
 
-export function canManageModelSettings(username: string | null | undefined): boolean {
+export function isSystemAdmin(username: string | null | undefined): boolean {
   return username === "wangzhuo";
 }
+
+export const canManageModelSettings = isSystemAdmin;
 
 /** Pass the account returned by resolveBffSession or requireAuth, never a request field. */
 export function denyModelSettings(account: { username: string }): Response | null {

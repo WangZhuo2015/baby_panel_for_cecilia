@@ -14,9 +14,19 @@ import { FeatureTourModal } from "@/components/ui/FeatureTourModal";
 import { PersonalTokenModal } from "@/components/user/PersonalTokenModal";
 import { AiUsageModal } from "@/components/mcp/AiUsageModal";
 import { APP_VERSION } from "@/lib/version";
+import { isSystemAdmin } from "@/lib/llm-access";
 import { AdminResetPassword } from "@/components/user/AdminResetPassword";
 import { canResetMemberPassword } from "@/lib/growdesk/admin-reset";
 import { BabyAvatar } from "@/components/ui/BabyAvatar";
+
+function SystemAdminBadge({ username }: { username?: string }) {
+  if (!isSystemAdmin(username)) return null;
+  return (
+    <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-900">
+      <ShieldCheck size={12} />系统最高管理员
+    </span>
+  );
+}
 
 export default function FamilyPage() {
   const router = useRouter();
@@ -225,6 +235,11 @@ export default function FamilyPage() {
       <AppHeader title="家庭管理" showBack onRefresh={handleRefresh} refreshing={refreshing} />
       {user && (
         <fieldset className="min-w-0" disabled={managing || refreshing || creatingInvite || !!switchingBaby || !!updatingBabyMember}>
+          {isSystemAdmin(user.username) && (
+            <div className="mt-3 flex items-center gap-2 text-xs text-text-secondary">
+              <SystemAdminBadge username={user.username} /> @{user.username} · 可管理系统模型设置
+            </div>
+          )}
           <FamilyControls key={user.id + ":" + (family?.id ?? "")} admin={admin} run={run} />
           {family && (
             <>
@@ -368,6 +383,11 @@ export default function FamilyPage() {
 
               {/* Member list */}
               <h3 className="text-sm font-semibold text-text-secondary mb-3 px-1">当前家庭成员（{familyMembers.length}）</h3>
+              {familyManagementSupported && (
+                <p className="mb-3 px-1 text-xs leading-relaxed text-text-secondary">
+                  家庭管理员负责本家庭的名称、邀请和成员管理。宝宝管理员只管理指定宝宝的访问权限。家庭角色不会自动授予宝宝访问权限。
+                </p>
+              )}
               <div className="space-y-2.5 mb-6">
                 {familyMembers.map((member) => (
                   <CuteCard key={member.id} className="p-3.5 flex flex-wrap gap-3 items-center justify-between break-all">
@@ -385,6 +405,8 @@ export default function FamilyPage() {
                               我
                             </span>
                           )}
+                          <SystemAdminBadge username={member.username} />
+                          {member.role === "member" && <span className="text-xs text-text-muted">家庭成员</span>}
                           {member.role === "viewer" && <span className="text-xs text-text-muted">仅查看</span>}
                           {member.role === "admin" && (
                             <span className="text-[10px] px-1.5 py-0.5 rounded bg-primary/10 text-primary font-medium flex items-center gap-0.5">
@@ -397,7 +419,7 @@ export default function FamilyPage() {
                         </span>
                       </div>
                     </div>
-                    {familyManagementSupported && admin && member.userId !== user.id && (
+                    {familyManagementSupported && admin && member.userId !== user.id && member.username && !isSystemAdmin(member.username) && (
                       <div className="flex flex-wrap gap-1 ml-auto">
                         <CuteButton size="sm" variant="secondary" onClick={() => {
                           const promote = member.role !== "admin";
@@ -445,26 +467,28 @@ export default function FamilyPage() {
                     ) : babyMembers.map((member) => {
                       const familyMember = familyMembers.find((item) => item.userId === member.userId);
                       const isCurrentUser = member.userId === user?.id;
+                      const canEditAccess = canManageBaby && !isCurrentUser && familyMember?.username && !isSystemAdmin(familyMember.username);
                       const roleLabel = member.role === "admin" ? "宝宝管理员" : member.role === "viewer" ? "仅查看" : "可编辑记录";
                       return (
                         <div key={`${member.babyId}:${member.userId}`} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-divider px-3 py-2.5">
                           <div className="min-w-0">
                             <p className="text-xs font-semibold text-text-primary truncate">
                               {familyMember?.displayName || member.displayName}
+                              <SystemAdminBadge username={familyMember?.username} />
                               {isCurrentUser && <span className="ml-1.5 text-[10px] text-mint">当前账号</span>}
                             </p>
                             <p className="text-[10px] text-text-muted truncate">
                               {familyMember?.username ? `@${familyMember.username} · ` : ""}{roleLabel}
                             </p>
                           </div>
-                          {canManageBaby && !isCurrentUser && member.role !== "admin" && familyMember && familyMember.role !== "viewer" && (
+                          {canEditAccess && member.role !== "admin" && familyMember?.role !== "viewer" && (
                             <CuteButton size="sm" variant="secondary" onClick={() => {
                               if (window.confirm(`将「${member.displayName}」设为「${baby.nickname}」的宝宝管理员？对方将能授权或撤回其他成员的访问权限。`)) {
                                 void handleGrantBabyAccess(member.userId, "admin");
                               }
                             }}>设为宝宝管理员</CuteButton>
                           )}
-                          {canManageBaby && !isCurrentUser && (
+                          {canEditAccess && (
                             <CuteButton
                               size="sm"
                               variant="secondary"
@@ -485,7 +509,7 @@ export default function FamilyPage() {
                       {familyMembers.filter((member) => !babyMembers.some((item) => item.userId === member.userId)).map((member) => (
                         <div key={member.userId} className="flex items-center justify-between gap-3 rounded-xl bg-primary-soft/25 px-3 py-2.5">
                           <div className="min-w-0">
-                            <p className="text-xs font-semibold text-text-primary truncate">{member.displayName}</p>
+                            <p className="text-xs font-semibold text-text-primary truncate">{member.displayName} <SystemAdminBadge username={member.username} /></p>
                             <p className="text-[10px] text-text-muted truncate">
                               {member.username ? `@${member.username} · ` : ""}已加入家庭，等待宝宝授权
                             </p>

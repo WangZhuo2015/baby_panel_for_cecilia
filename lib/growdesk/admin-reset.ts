@@ -1,8 +1,7 @@
+import { isSystemAdmin } from "../llm-access";
 import type { FamilyMember } from "@/types";
 
-export function isProtectedPasswordOwner(username: string | undefined) {
-  return username === "wangzhuo";
-}
+export const isProtectedPasswordOwner = isSystemAdmin;
 
 export function canResetMemberPassword(
   members: FamilyMember[], familyId: string | undefined, actorId: string | undefined, target: FamilyMember,
