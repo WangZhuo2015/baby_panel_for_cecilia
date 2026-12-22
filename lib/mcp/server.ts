@@ -2866,6 +2866,7 @@ export function createMcpServer(principal: UserPrincipal, options?: { accessToke
           const delRes = await mcpGrowdeskFetch<any>(`/api/v1/babies/${babyId}/record-snapshots/${encodeURIComponent(type)}/${encodeURIComponent(targetId)}`, {
             method: "DELETE",
             accessToken,
+            idempotencyScope: "operation",
             idempotencyKey: clientId,
             body: baseVersion === undefined ? {} : { baseVersion: String(baseVersion) },
           });
@@ -3711,6 +3712,7 @@ export function createMcpServer(principal: UserPrincipal, options?: { accessToke
             const deleteRes = await mcpGrowdeskFetch<any>(`/api/v1/babies/${babyId}/record-snapshots/${encodeURIComponent(type)}/${encodeURIComponent(targetId)}`, {
               method: "DELETE",
               accessToken,
+              idempotencyScope: "operation",
               idempotencyKey: clientId,
               body: baseVersion === undefined ? {} : { baseVersion: String(baseVersion) },
             });

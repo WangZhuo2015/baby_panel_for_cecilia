@@ -401,9 +401,10 @@ test("Issue #5: GrowDesk MCP, OAuth 2.1 & Personal Access Tokens Matrix", async 
   await t.test("Remote MCP Server: Fine-Grained Upstream GrowDesk Operations", async () => {
     const originalFetch = globalThis.fetch;
     const interceptedPaths: string[] = [];
+    const deletionKeys: string[] = [];
 
     globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
-      const { path: url, method, body: payload, authorization } = readBridgeRequest(input, init);
+      const { path: url, method, body: payload, authorization, headers } = readBridgeRequest(input, init);
       assert.equal(authorization, "Bearer token-rw");
       const body = payload as Record<string, unknown>;
       interceptedPaths.push(url);
@@ -542,6 +543,13 @@ test("Issue #5: GrowDesk MCP, OAuth 2.1 & Personal Access Tokens Matrix", async 
           }),
           { status: 201, headers: { "content-type": "application/json" } },
         );
+      }
+
+      if (url.endsWith("/record-snapshots/sleep/test_sleep_1") && method === "DELETE") {
+        const key = headers?.["Idempotency-Key"];
+        assert.ok(key);
+        deletionKeys.push(key);
+        return reply({ success: true, deleted: true, id: "test_sleep_1", entityType: "sleep", snapshotId: "test_snap" });
       }
 
       // Durable delete/restore snapshot endpoints
@@ -687,6 +695,24 @@ test("Issue #5: GrowDesk MCP, OAuth 2.1 & Personal Access Tokens Matrix", async 
       const restoreData = parseToolJson(restoreRes);
       assert.equal(restoreData.success, true);
       assert.equal(restoreData.restoredId, "growdesk-feed-1");
+
+      // The same explicit delete operation must survive a changed JSON-RPC request id.
+      const target = { type: "sleep", id: "test_sleep_1" };
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const single = await client.callTool({
+          name: "delete_record", arguments: { ...target, clientId: "test_single" },
+        });
+        assert.equal(parseToolJson(single).deletedId, target.id);
+        const compound = await client.callTool({
+          name: "record_health_measurement",
+          arguments: { deleteAction: { ...target, clientId: "test_compound" } },
+        });
+        assert.notEqual(compound.isError, true);
+      }
+      assert.equal(deletionKeys.length, 4);
+      assert.equal(deletionKeys[0], deletionKeys[2]);
+      assert.equal(deletionKeys[1], deletionKeys[3]);
+      assert.notEqual(deletionKeys[0], deletionKeys[1]);
 
       // 7. Family-scoped knowledge query
       const foodItemRes = await client.callTool({
