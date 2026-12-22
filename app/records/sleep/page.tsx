@@ -55,7 +55,7 @@ export default function SleepRecordPage() {
     setSaving(true);
     try {
       await addSleepRecord(data);
-      showToast("睡眠记录已保存 ✨");
+      showToast(`已保存睡眠记录 · 入睡日期 ${data.date}`);
       setTimeout(() => router.push("/"), 500);
     } catch (err: any) {
       showToast(err?.message || "保存失败，请重试");

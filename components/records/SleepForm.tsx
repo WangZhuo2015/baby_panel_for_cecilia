@@ -90,32 +90,28 @@ export function SleepForm({
   const [liveEditTime, setLiveEditTime] = useState<string>("");
 
   // Manual Form State
-  const [date, setDate] = useState<string>(() => {
-    if (initialData?.startTime) {
-      return getLocalDateStr(new Date(initialData.startTime));
-    }
-    return addDays(getLocalDateStr(), -1);
-  });
-
-  const [startTime, setStartTime] = useState<string>(() => {
-    if (initialData?.startTime) {
-      return formatIsoToLocalTime(initialData.startTime);
-    }
-    return "21:30";
-  });
-
-  const [endTime, setEndTime] = useState<string>(() => {
-    if (initialData?.endTime) {
-      return formatIsoToLocalTime(initialData.endTime);
-    }
-    return isEdit ? "" : "07:00";
-  });
+  // Only untouched fields follow the selected type. Explicit dates and timer
+  // timestamps must survive switching tabs, including historical edits.
+  const [selectedDate, setDate] = useState<string | null>(() =>
+    initialData?.startTime ? getLocalDateStr(new Date(initialData.startTime)) : null
+  );
+  const [enteredStart, setStartTime] = useState<string | null>(() =>
+    initialData?.startTime ? formatIsoToLocalTime(initialData.startTime) : isEdit ? "" : null
+  );
+  const [enteredEnd, setEndTime] = useState<string | null>(() =>
+    initialData?.endTime ? formatIsoToLocalTime(initialData.endTime) : isEdit ? "" : null
+  );
 
   const [sleepType, setSleepType] = useState<SleepType>(() => {
     const rawType = initialData?.type ?? initialData?.sleepType;
     if (rawType === "nap" || rawType === "day") return "day";
     return "night";
   });
+
+  const night = sleepType === "night";
+  const date = selectedDate ?? (night ? addDays(getLocalDateStr(), -1) : getLocalDateStr());
+  const startTime = enteredStart ?? (night ? "21:30" : "");
+  const endTime = enteredEnd ?? (night ? "07:00" : "");
 
   const [nightWaking, setNightWaking] = useState<number>(() => {
     return typeof initialData?.nightWakingCount === "number" ? initialData.nightWakingCount : 0;
@@ -426,7 +422,7 @@ export function SleepForm({
                       type="time" aria-label="调整入睡时间"
                       value={liveEditTime}
                       onChange={(e) => setLiveEditTime(e.target.value)}
-                      className="col-span-2 w-full min-w-0 [color-scheme:dark] bg-white/10 text-white border border-white/20 rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-yellow-300"
+                      className="col-span-2 w-full min-w-0 max-w-full min-h-12 text-left [&::-webkit-date-and-time-value]:text-left [color-scheme:dark] bg-white/10 text-white border border-white/20 rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-yellow-300"
                     />
                     <button
                       type="button"
@@ -529,18 +525,18 @@ export function SleepForm({
 
                 {/* Custom Time Picker Expandable */}
                 {isCustomTimeOpen && (
-                  <div className="mt-2.5 p-3 bg-black/40 backdrop-blur-md rounded-2xl border border-white/15 grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2">
+                  <div className="mt-2.5 p-3 bg-black/40 backdrop-blur-md rounded-2xl border border-white/15 grid grid-cols-1 sm:grid-cols-[auto_minmax(0,1fr)] items-center gap-2">
                     <span className="text-xs text-purple-200 shrink-0">入睡时间:</span>
                     <input
                       type="time" aria-label="指定入睡时间"
                       value={customStartTime}
                       onChange={(e) => setCustomStartTime(e.target.value)}
-                      className="w-full min-w-0 [color-scheme:dark] bg-white/10 text-white border border-white/20 rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-yellow-300"
+                      className="w-full min-w-0 max-w-full min-h-12 text-left [&::-webkit-date-and-time-value]:text-left [color-scheme:dark] bg-white/10 text-white border border-white/20 rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-yellow-300"
                     />
                     <button
                       type="button"
                       onClick={handleStartWithCustomTime}
-                      className="col-span-2 py-2.5 rounded-xl bg-yellow-400 text-purple-950 font-bold text-xs hover:bg-yellow-300 transition-colors whitespace-nowrap btn-press"
+                      className="col-span-full py-2.5 rounded-xl bg-yellow-400 text-purple-950 font-bold text-xs hover:bg-yellow-300 transition-colors whitespace-nowrap btn-press"
                     >
                       从该时刻开始计时
                     </button>
@@ -572,20 +568,22 @@ export function SleepForm({
           onChange={(v) => setSleepType(v as SleepType)}
         />
 
-        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,9rem),1fr))] gap-3 pt-2">
-          <div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+          <div className="min-w-0">
             <CuteInput label="入睡时间"
               type="time"
               value={startTime}
               onChange={(e) => setStartTime(e.target.value)}
+              className="max-w-full min-h-12 text-left [&::-webkit-date-and-time-value]:text-left"
             />
           </div>
 
-          <div>
+          <div className="min-w-0">
             <CuteInput label="醒来时间"
               type="time"
               value={endTime}
               onChange={(e) => setEndTime(e.target.value)}
+              className="max-w-full min-h-12 text-left [&::-webkit-date-and-time-value]:text-left"
             />
           </div>
         </div>
@@ -597,7 +595,8 @@ export function SleepForm({
             onChange={(e) => setDate(e.target.value)}
           />
           {interval && interval.endDate !== date && <p>次日醒来 · {interval.endDate}</p>}
-          {!interval && <p role="alert">请核对入睡和醒来时间，时长须大于零且不超过 20 小时。</p>}
+          {(!startTime || !endTime) && <p className="mt-2 text-xs text-text-secondary">请填写入睡和醒来时间。</p>}
+          {startTime && endTime && !interval && <p role="alert">请核对入睡和醒来时间，时长须大于零且不超过 20 小时。</p>}
         </div>
       </CuteCard>
 
