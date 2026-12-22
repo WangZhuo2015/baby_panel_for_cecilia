@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { LlmFeaturePreferences } from "@/components/ui/LlmFeaturePreferences";
 import { GptEffortPreferences, type EffortModelChoices } from "@/components/ui/GptEffortPreferences";
 import { defaultLlmFeatureProfileId, matchesLlmSelection } from "@/lib/llm-feature-model";
+import { useModelSettingsAccess } from "@/components/ui/modelSettingsAccess";
 import { useBabyStore } from "@/stores/useBabyStore";
 import {
   cacheLlmPreferenceSelection,
@@ -91,7 +92,18 @@ const EMPTY_CHATGPT_MODELS: ChatGPTModel[] = [];
 export function ChatGPTPlanControls({ presentation = "settings", ...props }: ChatGPTPlanControlsProps) {
   const userId = useBabyStore(state => typeof state.user?.id === "string" ? state.user.id : null);
   useEffect(() => { installLlmPreferenceLogoutCleanup(useBabyStore); }, []);
-  const identityKey = userId === null ? "anonymous-user" : `authenticated-user:${userId}`;
+  const canManage = useModelSettingsAccess();
+  const authLoading = useBabyStore(state => state.authLoading);
+  const change = useRef(props.onReadinessChange);
+  useEffect(() => { change.current = props.onReadinessChange; }, [props.onReadinessChange]);
+  useEffect(() => {
+    // Chat uses the server's configured model. No settings read is required.
+    if (!canManage && presentation === "compact") {
+      change.current?.({ ready: Boolean(userId) && !authLoading });
+    }
+  }, [userId, authLoading, canManage, presentation]);
+  if (!canManage || !userId) return null;
+  const identityKey = `authenticated-user:${userId}`;
   return <ChatGPTPlanControlsForUser key={identityKey} {...props} presentation={presentation} userId={userId} />;
 }
 

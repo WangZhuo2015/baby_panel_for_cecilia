@@ -1,5 +1,8 @@
+import * as modelAccess from "../../lib/llm-access";
 import test from "node:test";
 import { verifyBffCsrf } from "../../lib/growdesk/csrf";
+import { chatImageList } from "../../lib/agent/images";
+import { readJsonObject } from "../../lib/growdesk/record-route-helpers";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -99,6 +102,10 @@ function chat(enabled = true, validSession = true, deniedBaby = false) {
     }
   }
   const route = load("app/api/ai/chat/route.ts", {
+    "@/lib/llm-access": modelAccess,
+    "@/lib/growdesk/csrf": { verifyBffCsrf },
+    "@/lib/agent/images": { chatImageList },
+    "@/lib/growdesk/record-route-helpers": { readJsonObject },
     "@/lib/agent/chat-retry": chatRetry,
     "@/lib/llm-profiles": {
       getLlmProfileById: () => { throw new Error("Text-only authorization fixtures must not resolve a vision profile"); },
@@ -128,7 +135,7 @@ function chat(enabled = true, validSession = true, deniedBaby = false) {
   });
   return { route, calls };
 }
-function post() { return new Request("https://test.invalid/api/ai/chat", { method: "POST", body: JSON.stringify({ babyId: "test_baby", contextType: "food", messages: [{ role: "user", content: "test_question" }] }) }); }
+function post() { return new Request("https://test.invalid/api/ai/chat", { method: "POST", headers: { origin: "https://test.invalid" }, body: JSON.stringify({ babyId: "test_baby", contextType: "food", messages: [{ role: "user", content: "test_question" }] }) }); }
 
 test("A1 GET uses only the authenticated BFF user in GrowDesk mode", async () => {
   const { route, calls } = chat();
@@ -327,5 +334,19 @@ test("A2 failures never fall back to local state and missing tokens fail closed"
     await assert.rejects(() => operation(s.store, "test_token"), (e: any) => e.status === 503);
     await assert.rejects(() => operation(s.store), (e: any) => e.status === 401);
     assert.equal(s.diskCalls(), 0);
+  }
+});
+
+test("chat rejects model overrides before creating a session or dispatching an agent", async () => {
+  for (const key of ["model", "modelId", "profile_id", "backend", "provider", "reasoningEffort", "llm"]) {
+    const { route, calls } = chat();
+    const input = post();
+    const response = await route.POST(new Request(input.url, {
+      method: "POST", headers: input.headers,
+      body: JSON.stringify({ ...await input.json(), username: "test_model_owner", [key]: "test_override" }),
+    }));
+    assert.equal(response.status, 403);
+    assert.equal((await response.json()).code, "MODEL_OVERRIDE_FORBIDDEN");
+    assert.deepEqual(calls, ["bff"]);
   }
 });

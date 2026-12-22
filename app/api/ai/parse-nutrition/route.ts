@@ -1,3 +1,4 @@
+import { denyModelOverrides } from "@/lib/llm-access";
 import { llmFetch } from "@/lib/llm-provenance";
 import { llmRoute } from "@/lib/llm-route";
 import { NextResponse } from "next/server";
@@ -82,6 +83,8 @@ async function handlePOST(request: Request) {
 
     if (contentType.includes("multipart/form-data")) {
       const formData = await request.formData();
+      const override = denyModelOverrides(formData);
+      if (override) return override;
       const file = formData.get("image") as File | null;
       if (!file || file.size === 0) {
         return NextResponse.json({ error: "请提供清晰的成分表照片" }, { status: 400 });
@@ -101,6 +104,8 @@ async function handlePOST(request: Request) {
       imageBase64 = buf.toString("base64");
     } else {
       const json = await request.json().catch(() => ({}));
+      const override = denyModelOverrides(json);
+      if (override) return override;
       if (json.imageBase64) {
         if (typeof json.imageBase64 !== "string" || json.imageBase64.length > 20_000_000) {
           return NextResponse.json({ error: "图片数据过大或格式无效" }, { status: 400 });

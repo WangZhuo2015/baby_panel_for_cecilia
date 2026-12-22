@@ -18,7 +18,7 @@ export interface CachePort {
   isFresh(key: string): boolean;
   markFetched(key: string): void;
   invalidateCache(prefix?: string): void;
-  dedup<T>(key: string, fn: () => Promise<T>): Promise<T>;
+  dedup<T>(key: string, fn: (current: () => boolean) => Promise<T>): Promise<T>;
 }
 
 export function createCache(config: CacheConfig = {}): CachePort {
@@ -34,6 +34,9 @@ export function createCache(config: CacheConfig = {}): CachePort {
     fetchedAt[key] = now();
   }
   function invalidateCache(prefix?: string): void {
+    for (const key in inflight) {
+      if (!prefix || key === prefix || key.startsWith(prefix + ":")) delete inflight[key];
+    }
     if (!prefix) {
       for (const k in fetchedAt) delete fetchedAt[k];
       return;
@@ -44,12 +47,14 @@ export function createCache(config: CacheConfig = {}): CachePort {
       }
     }
   }
-  function dedup<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  function dedup<T>(key: string, fn: (current: () => boolean) => Promise<T>): Promise<T> {
     const existing = inflight[key] as Promise<T> | undefined;
     if (existing) return existing;
-    const p = fn().finally(() => {
-      inflight[key] = undefined;
-    }) as Promise<T>;
+    let p: Promise<T>;
+    const current = () => inflight[key] === p;
+    p = fn(current).finally(() => {
+      if (current()) delete inflight[key];
+    });
     inflight[key] = p as Promise<unknown>;
     return p;
   }
@@ -85,7 +90,7 @@ export function markFetched(key: string): void {
 export function invalidateCache(prefix?: string): void {
   return defaultCache.invalidateCache(prefix);
 }
-export function dedup<T>(key: string, fn: () => Promise<T>): Promise<T> {
+export function dedup<T>(key: string, fn: (current: () => boolean) => Promise<T>): Promise<T> {
   return defaultCache.dedup(key, fn);
 }
 

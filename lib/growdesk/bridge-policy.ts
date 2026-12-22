@@ -17,7 +17,8 @@ export const BRIDGED_METHODS: Readonly<Record<string, readonly string[]>> = {
   "/api/auth/me": ["GET"],
   "/api/baby": ["GET", "POST", "PUT"],
   "/api/baby/members": ["GET", "POST", "DELETE"],
-  "/api/family/members": ["GET"],
+  "/api/family": ["POST", "PATCH"],
+  "/api/family/members": ["GET", "PATCH", "DELETE"],
   "/api/family/invite": ["POST"],
   "/api/family/join": ["POST"],
   "/api/family/preview": ["GET"],
@@ -77,8 +78,6 @@ export const BRIDGED_METHODS: Readonly<Record<string, readonly string[]>> = {
   "/api/cron/backup": ["GET", "POST"],
   "/api/ai/jobs": ["GET", "POST"],
   "/api/user/tokens": ["GET", "POST"],
-  "/api/passport/pairings/claim": ["POST"],
-  "/api/passport/devices": ["GET"],
 };
 const GO_PENDING_WEB_ROUTES = new Set([
   "/api/ai/jobs",
@@ -100,15 +99,17 @@ export function isBridgedMethod(
   // The Go preview must never silently fall back to Web-local AI/PAT state.
   if (backend === "go" && isPendingGoRoute(pathname)) return false;
 
+  if (pathname === "/api/records/medication/check") return backend === "go" && upperMethod === "POST";
+  if (pathname === "/api/records/medication") {
+    return backend === "go" && ["GET", "POST", "PUT", "DELETE"].includes(upperMethod);
+  }
+
   // Dynamic session-item handlers implement GET/PATCH/DELETE (POST stays 404-ish upstream).
   if (/^\/api\/ai\/sessions\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(pathname)) {
     return ["GET", "PATCH", "DELETE"].includes(upperMethod);
   }
   if (/^\/api\/ai\/jobs\/[^/]+$/.test(pathname)) {
     return backend === "typescript" && ["GET", "PATCH"].includes(upperMethod);
-  }
-  if (/^\/api\/passport\/devices\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(pathname)) {
-    return upperMethod === "DELETE";
   }
   if (/^\/api\/notifications\/[^/]+$/.test(pathname)) return ["POST", "PATCH"].includes(upperMethod);
   if (/^\/api\/agent\/voice\/logs\/[^/]+$/.test(pathname)) return ["GET", "PATCH"].includes(upperMethod);

@@ -21,6 +21,7 @@ import {
   Activity,
 } from "lucide-react";
 import { AppHeader } from "@/components/ui/AppHeader";
+import { HealthNavigation } from "@/components/health/HealthNavigation";
 import { CuteCard } from "@/components/ui/CuteCard";
 import { CuteButton } from "@/components/ui/CuteButton";
 import { SegmentControl } from "@/components/ui/SegmentControl";
@@ -125,17 +126,8 @@ export default function MedicalReportsPage() {
     <div className="min-h-[100dvh] bg-bg px-4 pb-28 max-w-md mx-auto">
       <AppHeader title="化验与体检档案" showBack onRefresh={handleRefresh} refreshing={refreshing} />
 
-      {/* Top Switcher with Vaccines */}
-      <div className="flex items-center gap-2 mt-3 mb-4 bg-primary-light/60 p-1 rounded-2xl">
-        <Link
-          href="/health/vaccines"
-          className="flex-1 py-2 text-center text-xs font-semibold rounded-xl text-text-secondary hover:text-primary transition-all whitespace-nowrap"
-        >
-          💉 疫苗规划
-        </Link>
-        <div className="flex-1 py-2 text-center text-xs font-bold rounded-xl bg-white text-primary shadow-soft whitespace-nowrap">
-          📑 化验与体检
-        </div>
+      <div className="mb-4 mt-3">
+        <HealthNavigation current="/health/medical" />
       </div>
 
       {pendingJobs.length > 0 && (

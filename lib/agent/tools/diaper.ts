@@ -1,12 +1,12 @@
+import { saveCloudRecord } from "@/lib/agent/tools/cloud-write";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { Type } from "@earendil-works/pi-ai";
-import { getLocalDateStr } from "@/lib/date";
+import { toolTimestamp } from "@/lib/records/tool-input";
 import * as records from "@/lib/records/service";
 import type { Baby } from "@/generated/prisma/client";
 import { GROWDESK_CONFIG } from "@/lib/config";
-import { growdeskFetch } from "@/lib/growdesk/client";
 import { toGrowDeskDiaperCreatePayload } from "@/lib/growdesk/diaper-compat";
-import { TIME_RE, hhmmToIso, ok, type Params } from "./helpers";
+import { ok, type Params } from "./helpers";
 
 export function makeRecordDiaperTool(ctx: {
   userId: string;
@@ -28,16 +28,8 @@ export function makeRecordDiaperTool(ctx: {
     executionMode: "sequential",
     execute: async (_id, raw) => {
       const params = raw as Params;
-      let recordTimestamp: string | undefined;
       const rawTime = (params.timestamp ?? (params as any).time) as unknown;
-      if (typeof rawTime === "string" && rawTime.trim()) {
-        const trimmed = rawTime.trim();
-        if (TIME_RE.test(trimmed)) recordTimestamp = hhmmToIso(trimmed, getLocalDateStr());
-        else {
-          const parsed = new Date(trimmed);
-          if (!Number.isNaN(parsed.getTime())) recordTimestamp = parsed.toISOString();
-        }
-      }
+      const recordTimestamp = toolTimestamp(rawTime);
       let typeStr = String((params.type ?? "both") as string).toLowerCase();
       if (!["pee", "poop", "both"].includes(typeStr)) typeStr = "both";
       const poopColor = ((params as any).poopColor ?? (params as any).poop_color ?? (params as any).color) as string | undefined;
@@ -53,20 +45,7 @@ export function makeRecordDiaperTool(ctx: {
           timestamp: recordTimestamp,
         });
 
-        let newId = `diaper_${Date.now()}`;
-        if (ctx.accessToken) {
-          try {
-            const res = await growdeskFetch<{ id: string }>(
-              `/api/v1/babies/${ctx.baby.id}/records/diaper`,
-              {
-                method: "POST",
-                accessToken: ctx.accessToken,
-                body: payload,
-              }
-            );
-            if (res.data?.id) newId = res.data.id;
-          } catch {}
-        }
+        const newId = await saveCloudRecord(ctx, "records/diaper", payload);
         return ok(`已记录尿布：${typeStr}`, { id: newId, recordId: newId });
       }
 

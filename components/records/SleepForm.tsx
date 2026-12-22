@@ -1,6 +1,8 @@
 "use client";
+import { useBabyStore } from "@/stores/useBabyStore";
+import { recordScopeKey } from "@/lib/record-scope";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect } from "react";
 import {
   Moon,
   Sun,
@@ -13,11 +15,11 @@ import {
 import { CuteButton } from "@/components/ui/CuteButton";
 import { CuteInput } from "@/components/ui/CuteInput";
 import { CuteCard } from "@/components/ui/CuteCard";
-import { FormSection } from "@/components/ui/FormSection";
 import { SegmentControl } from "@/components/ui/SegmentControl";
 import { QuickAiButton } from "@/components/ui/QuickAiButton";
 import { VoiceConfirmEntry } from "@/components/ui/VoiceConfirmEntry";
-import { getLocalDateStr, formatIsoToLocalTime, getLocalTimeStr } from "@/lib/date";
+import { sleepCardInterval } from "@/lib/ai-card-input";
+import { addDays, getLocalDateStr, formatIsoToLocalTime, getLocalTimeStr } from "@/lib/date";
 import {
   getPastIsoTime,
   resolvePastStartTime,
@@ -75,6 +77,9 @@ export function SleepForm({
   saving = false,
 }: SleepFormProps) {
   const isEdit = mode === "edit";
+  const scope = useBabyStore(recordScopeKey);
+  const sleepKey = "baby_active_sleep_start:" + scope;
+  const typeKey = "baby_active_sleep_type:" + scope;
 
   // Live Timer State (persisted in localStorage, only for create mode)
   const [isLiveSleeping, setIsLiveSleeping] = useState(false);
@@ -89,7 +94,7 @@ export function SleepForm({
     if (initialData?.startTime) {
       return getLocalDateStr(new Date(initialData.startTime));
     }
-    return getLocalDateStr();
+    return addDays(getLocalDateStr(), -1);
   });
 
   const [startTime, setStartTime] = useState<string>(() => {
@@ -103,7 +108,7 @@ export function SleepForm({
     if (initialData?.endTime) {
       return formatIsoToLocalTime(initialData.endTime);
     }
-    return "07:00";
+    return isEdit ? "" : "07:00";
   });
 
   const [sleepType, setSleepType] = useState<SleepType>(() => {
@@ -148,11 +153,11 @@ export function SleepForm({
 
   // Load and continuously sync live sleep session from localStorage (and on events)
   useEffect(() => {
-    if (isEdit) return;
+    if (isEdit || !scope) return;
     const syncFromStorage = () => {
       try {
-        const storedStart = localStorage.getItem("baby_active_sleep_start");
-        const storedType = localStorage.getItem("baby_active_sleep_type");
+        const storedStart = localStorage.getItem(sleepKey);
+        const storedType = localStorage.getItem(typeKey);
         if (storedStart && !Number.isNaN(new Date(storedStart).getTime())) {
           setIsLiveSleeping(true);
           setLiveStartTime(storedStart);
@@ -174,17 +179,18 @@ export function SleepForm({
       window.removeEventListener("baby:sleep-timer-updated", syncFromStorage);
       window.removeEventListener("storage", syncFromStorage);
     };
-  }, [isEdit]);
+  }, [isEdit, scope, sleepKey, typeKey]);
 
   const handleStartLiveSleep = (customIso?: string) => {
+    if (!scope) return;
     const isoStart = customIso || new Date().toISOString();
     setIsLiveSleeping(true);
     setLiveStartTime(isoStart);
     setIsCustomTimeOpen(false);
     setIsEditingLiveStart(false);
     try {
-      localStorage.setItem("baby_active_sleep_start", isoStart);
-      localStorage.setItem("baby_active_sleep_type", sleepType);
+      localStorage.setItem(sleepKey, isoStart);
+      localStorage.setItem(typeKey, sleepType);
       dispatchSleepTimerUpdate();
     } catch {
       // Ignore
@@ -199,7 +205,7 @@ export function SleepForm({
   const handleToggleLiveSleepType = (newType: SleepType) => {
     setSleepType(newType);
     try {
-      localStorage.setItem("baby_active_sleep_type", newType);
+      localStorage.setItem(typeKey, newType);
       dispatchSleepTimerUpdate();
     } catch {
       // Ignore
@@ -212,7 +218,7 @@ export function SleepForm({
     setLiveStartTime(newIso);
     setLiveEditTime(formatIsoToLocalTime(newIso));
     try {
-      localStorage.setItem("baby_active_sleep_start", newIso);
+      localStorage.setItem(sleepKey, newIso);
       dispatchSleepTimerUpdate();
     } catch {
       // Ignore
@@ -225,7 +231,7 @@ export function SleepForm({
     setLiveStartTime(resolvedIso);
     setIsEditingLiveStart(false);
     try {
-      localStorage.setItem("baby_active_sleep_start", resolvedIso);
+      localStorage.setItem(sleepKey, resolvedIso);
       dispatchSleepTimerUpdate();
     } catch {
       // Ignore
@@ -237,20 +243,16 @@ export function SleepForm({
     const now = new Date();
     const start = new Date(liveStartTime);
 
-    setStartTime(
-      `${String(start.getHours()).padStart(2, "0")}:${String(start.getMinutes()).padStart(2, "0")}`
-    );
-    setEndTime(
-      `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`
-    );
+    setStartTime(getLocalTimeStr(start));
+    setEndTime(now.getTime() - start.getTime() > 20 * 3600000 ? "" : getLocalTimeStr(now));
     setDate(getLocalDateStr(start));
 
     setIsLiveSleeping(false);
     setLiveStartTime(null);
     setIsEditingLiveStart(false);
     try {
-      localStorage.removeItem("baby_active_sleep_start");
-      localStorage.removeItem("baby_active_sleep_type");
+      localStorage.removeItem(sleepKey);
+      localStorage.removeItem(typeKey);
       dispatchSleepTimerUpdate();
     } catch {
       // Ignore
@@ -263,36 +265,20 @@ export function SleepForm({
     setLiveStartTime(null);
     setIsEditingLiveStart(false);
     try {
-      localStorage.removeItem("baby_active_sleep_start");
-      localStorage.removeItem("baby_active_sleep_type");
+      localStorage.removeItem(sleepKey);
+      localStorage.removeItem(typeKey);
       dispatchSleepTimerUpdate();
     } catch {
       // Ignore
     }
   };
 
-  // Duration calculation for manual form
-  const durationText = useMemo(() => {
-    const [sh, sm] = startTime.split(":").map(Number);
-    const [eh, em] = endTime.split(":").map(Number);
-    if (isNaN(sh) || isNaN(sm) || isNaN(eh) || isNaN(em)) return "--";
-    let startMins = sh * 60 + sm;
-    let endMins = eh * 60 + em;
-    if (endMins < startMins) endMins += 24 * 60;
-    const totalMins = endMins - startMins;
-    const h = Math.floor(totalMins / 60);
-    const m = totalMins % 60;
-    return `${h > 0 ? `${h}小时` : ""}${m > 0 ? `${m}分钟` : h === 0 ? "0分钟" : ""}`;
-  }, [startTime, endTime]);
+  const interval = sleepCardInterval({ date, startTime, endTime });
+  const durationText = interval ? `${Math.floor(interval.minutes / 60)}小时${interval.minutes % 60}分钟` : "--";
 
   const handleFormSubmit = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-
-    const startLocal = new Date(`${date}T${startTime.padStart(5, "0")}:00+08:00`);
-    let endLocal = new Date(`${date}T${endTime.padStart(5, "0")}:00+08:00`);
-    if (endLocal.getTime() <= startLocal.getTime()) {
-      endLocal = new Date(endLocal.getTime() + 24 * 60 * 60 * 1000); // Cross midnight
-    }
+    e?.preventDefault();
+    if (!interval || saving) return;
 
     let finalNotes = notes.trim();
     const methodLabel = ASLEEP_METHODS.find((m) => m.id === fallingAsleepMethod)?.label;
@@ -304,11 +290,11 @@ export function SleepForm({
     }
 
     await onSubmit({
-      startTime: startLocal.toISOString(),
-      endTime: endLocal.toISOString(),
+      startTime: interval.startTime,
+      endTime: interval.endTime,
       type: sleepType,
-      nightWakingCount: nightWaking,
-      notes: finalNotes || undefined,
+      nightWakingCount: sleepType === "night" ? nightWaking : 0,
+      notes: finalNotes || (isEdit ? "" : undefined),
       date,
     });
   };
@@ -321,7 +307,7 @@ export function SleepForm({
           <div className="flex items-center justify-between bg-white dark:bg-card px-3.5 py-2.5 rounded-2xl border border-primary/20 shadow-2xs">
             <div className="flex items-center gap-2">
               <span className="text-base">😴</span>
-              <span className="text-xs font-medium text-text-primary">接觉短睡、落地醒或作息疑问？</span>
+              <span className="text-xs font-medium text-text-primary">接觉、落地醒或作息疑问？</span>
             </div>
             <QuickAiButton
               contextType="sleep"
@@ -343,12 +329,12 @@ export function SleepForm({
           {isLiveSleeping ? (
             <div className="relative text-center py-1 space-y-3">
               {/* Header: Status badge & Sleep type switch */}
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-center gap-2 min-[380px]:justify-between">
                 <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/15 text-purple-200 text-xs font-medium backdrop-blur-md animate-pulse">
                   <Moon size={13} className="text-yellow-300" />
-                  宝宝正在香甜睡眠中...
+                  宝宝睡眠中
                 </div>
-                <div className="flex items-center bg-black/30 p-0.5 rounded-xl text-[11px] border border-white/10">
+                <div className="flex shrink-0 items-center bg-black/30 p-0.5 rounded-xl text-[11px] border border-white/10">
                   <button
                     type="button"
                     onClick={() => handleToggleLiveSleepType("night")}
@@ -415,7 +401,7 @@ export function SleepForm({
                   {/* Quick delta buttons */}
                   <div className="flex items-center gap-1.5">
                     <span className="text-[11px] text-purple-300 shrink-0">微调:</span>
-                    <div className="grid grid-cols-4 gap-1.5 flex-1">
+                    <div className="grid grid-cols-2 min-[380px]:grid-cols-4 gap-1.5 flex-1">
                       {[
                         { label: "提前30分", val: -30 },
                         { label: "提前15分", val: -15 },
@@ -435,12 +421,12 @@ export function SleepForm({
                   </div>
 
                   {/* Exact Time Input & Confirm */}
-                  <div className="flex items-center gap-2 pt-1 border-t border-white/10">
+                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/10">
                     <input
-                      type="time"
+                      type="time" aria-label="调整入睡时间"
                       value={liveEditTime}
                       onChange={(e) => setLiveEditTime(e.target.value)}
-                      className="bg-white/10 text-white border border-white/20 rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-yellow-300"
+                      className="col-span-2 w-full min-w-0 [color-scheme:dark] bg-white/10 text-white border border-white/20 rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-yellow-300"
                     />
                     <button
                       type="button"
@@ -543,18 +529,18 @@ export function SleepForm({
 
                 {/* Custom Time Picker Expandable */}
                 {isCustomTimeOpen && (
-                  <div className="mt-2.5 p-3 bg-black/40 backdrop-blur-md rounded-2xl border border-white/15 flex items-center gap-2">
+                  <div className="mt-2.5 p-3 bg-black/40 backdrop-blur-md rounded-2xl border border-white/15 grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2">
                     <span className="text-xs text-purple-200 shrink-0">入睡时间:</span>
                     <input
-                      type="time"
+                      type="time" aria-label="指定入睡时间"
                       value={customStartTime}
                       onChange={(e) => setCustomStartTime(e.target.value)}
-                      className="bg-white/10 text-white border border-white/20 rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-yellow-300"
+                      className="w-full min-w-0 [color-scheme:dark] bg-white/10 text-white border border-white/20 rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-yellow-300"
                     />
                     <button
                       type="button"
                       onClick={handleStartWithCustomTime}
-                      className="flex-1 py-1.5 rounded-xl bg-yellow-400 text-purple-950 font-bold text-xs hover:bg-yellow-300 transition-colors whitespace-nowrap btn-press"
+                      className="col-span-2 py-2.5 rounded-xl bg-yellow-400 text-purple-950 font-bold text-xs hover:bg-yellow-300 transition-colors whitespace-nowrap btn-press"
                     >
                       从该时刻开始计时
                     </button>
@@ -586,31 +572,33 @@ export function SleepForm({
           onChange={(v) => setSleepType(v as SleepType)}
         />
 
-        <div className="grid grid-cols-2 gap-3 pt-2">
-          <FormSection title="入睡时间">
-            <CuteInput
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,9rem),1fr))] gap-3 pt-2">
+          <div>
+            <CuteInput label="入睡时间"
               type="time"
               value={startTime}
               onChange={(e) => setStartTime(e.target.value)}
             />
-          </FormSection>
+          </div>
 
-          <FormSection title="醒来时间">
-            <CuteInput
+          <div>
+            <CuteInput label="醒来时间"
               type="time"
               value={endTime}
               onChange={(e) => setEndTime(e.target.value)}
             />
-          </FormSection>
+          </div>
         </div>
 
-        <FormSection title="睡眠日期">
-          <CuteInput
+        <div>
+          <CuteInput label="入睡日期"
             type="date"
             value={date}
             onChange={(e) => setDate(e.target.value)}
           />
-        </FormSection>
+          {interval && interval.endDate !== date && <p>次日醒来 · {interval.endDate}</p>}
+          {!interval && <p role="alert">请核对入睡和醒来时间，时长须大于零且不超过 20 小时。</p>}
+        </div>
       </CuteCard>
 
       {/* 夜醒次数 (仅夜觉) */}
@@ -715,13 +703,13 @@ export function SleepForm({
           </div>
         </div>
 
-        <FormSection title="备注说明（可选）">
-          <CuteInput
+        <div>
+          <CuteInput label="备注说明（可选）"
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
             placeholder="如：哄睡顺畅 / 易惊醒 / 换了睡袋"
           />
-        </FormSection>
+        </div>
       </CuteCard>
 
       {/* Buttons */}
@@ -740,7 +728,7 @@ export function SleepForm({
           size="lg"
           fullWidth={!isEdit}
           onClick={() => handleFormSubmit()}
-          disabled={saving}
+          disabled={saving || !interval || !scope}
           className={`flex items-center justify-center gap-2 ${isEdit ? "flex-1" : ""}`}
         >
           <CheckCircle2 size={18} />

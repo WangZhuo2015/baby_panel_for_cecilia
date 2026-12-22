@@ -18,15 +18,16 @@ export const SegmentControl: React.FC<SegmentControlProps> = ({
   onChange,
   scrollable,
 }) => {
+  const twoRows = !scrollable && options.length === 4;
   const isMany = scrollable || options.length >= 5;
 
   return (
     <div
       role="tablist"
-      className={`p-1 bg-primary-light rounded-full ${
-        isMany
-          ? 'flex overflow-x-auto scrollbar-hide gap-1 max-w-full'
-          : 'flex gap-1 w-full'
+      className={`p-1 bg-primary-light ${
+        twoRows ? 'grid grid-cols-2 gap-1 rounded-2xl sm:grid-cols-4' : isMany
+          ? 'rounded-full flex overflow-x-auto scrollbar-hide gap-1 max-w-full'
+          : 'rounded-full flex gap-1 w-full'
       }`}
     >
       {options.map((opt) => {

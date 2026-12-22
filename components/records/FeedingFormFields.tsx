@@ -1,4 +1,6 @@
 "use client";
+import { useBabyStore } from "@/stores/useBabyStore";
+import { feedingNoteFields, recordScopeKey } from "@/lib/record-scope";
 
 import { useNutritionFetch } from "@/lib/hooks/useNutritionFetch";
 
@@ -19,7 +21,7 @@ import { FormSection } from "@/components/ui/FormSection";
 import { SegmentControl } from "@/components/ui/SegmentControl";
 import { QuickAiButton } from "@/components/ui/QuickAiButton";
 import { VoiceConfirmEntry } from "@/components/ui/VoiceConfirmEntry";
-import { localTimeToUtcIso, getLocalDateStr, getLocalTimeStr } from "@/lib/date";
+import { localTimeToUtcIso, getLocalDateStr, getLocalTimeStr, isValidDateStr } from "@/lib/date";
 import { estimateNursingVolumeMl } from "@/lib/nutrition/breastmilk";
 import type { FeedingType, FeedingRecord } from "@/types";
 
@@ -69,6 +71,7 @@ export function FeedingForm({
   onCancel,
   saving = false,
 }: FeedingFormProps) {
+  const scope = useBabyStore(recordScopeKey);
   const isEdit = mode === "edit";
   const nutritionFetch = useNutritionFetch(initialData?.babyId);
 
@@ -104,18 +107,10 @@ export function FeedingForm({
     return Boolean(initialData?.spitUp);
   });
 
-  const [tookVitaminD, setTookVitaminD] = useState<boolean>(() => {
-    return typeof initialData?.notes === "string" && initialData.notes.includes("维生素D");
-  });
+  const [tookVitaminD, setTookVitaminD] = useState(() => feedingNoteFields(initialData?.notes ?? "").tookVitaminD);
+  const [notes, setNotes] = useState(() => feedingNoteFields(initialData?.notes ?? "").notes);
 
-  const [notes, setNotes] = useState<string>(() => {
-    if (!initialData?.notes) return "";
-    return initialData.notes
-      .replace(/\(已补充维生素D\)/g, "")
-      .replace(/已补充维生素D/g, "")
-      .trim();
-  });
-
+  const [date, setDate] = useState(() => getLocalDateStr(initialData?.timestamp ? new Date(initialData.timestamp) : new Date()));
   const [time, setTime] = useState<string>(() => {
     if (initialData?.timestamp) {
       const hhmm = isoToLocalHHMM(initialData.timestamp);
@@ -154,7 +149,7 @@ export function FeedingForm({
             }
             // Check localStorage on client for last selected active formula
             const lastSavedId =
-              typeof window !== "undefined" ? localStorage.getItem("last_selected_formula_id") : null;
+              typeof window !== "undefined" ? localStorage.getItem("last_selected_formula_id:" + scope) : null;
             if (lastSavedId) {
               const lastActive = list.find((f: any) => f.id === lastSavedId && f.isActive !== false);
               if (lastActive) return lastActive.id;
@@ -169,7 +164,7 @@ export function FeedingForm({
         }
       } catch {}
     },
-    [isEdit, initialData?.formulaProductId, nutritionFetch]
+    [isEdit, initialData?.formulaProductId, nutritionFetch, scope]
   );
 
   useEffect(() => {
@@ -196,6 +191,7 @@ export function FeedingForm({
   const estimatedBreastMl = estimateNursingVolumeMl(leftMin, rightMin);
   const effectiveBreastMl = customBreastMl ?? estimatedBreastMl;
 
+  const validTime = isValidDateStr(date) && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time);
   const handleFormSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
 
@@ -204,17 +200,14 @@ export function FeedingForm({
       finalNotes = finalNotes ? `${finalNotes} (已补充维生素D)` : "已补充维生素D";
     }
 
-    let timestamp: string;
-    if (isEdit && initialData?.timestamp) {
-      const origDateStr = getLocalDateStr(new Date(initialData.timestamp));
-      timestamp = new Date(`${origDateStr}T${time}:00+08:00`).toISOString();
-    } else {
-      timestamp = isNow ? new Date().toISOString() : localTimeToUtcIso(time);
-    }
+    if (saving || !validTime) return;
+    const original = initialData?.timestamp;
+    const unchanged = original && date === getLocalDateStr(new Date(original)) && time === isoToLocalHHMM(original);
+    const timestamp = isNow ? new Date().toISOString() : unchanged ? original : localTimeToUtcIso(time, date);
 
-    if (selectedFormulaId && typeof window !== "undefined") {
+    if (scope && selectedFormulaId && typeof window !== "undefined") {
       try {
-        localStorage.setItem("last_selected_formula_id", selectedFormulaId);
+        localStorage.setItem("last_selected_formula_id:" + scope, selectedFormulaId);
       } catch {}
     }
 
@@ -227,16 +220,11 @@ export function FeedingForm({
       leftMinutes: feedingType === "breast" || feedingType === "mixed" ? leftMin : null,
       rightMinutes: feedingType === "breast" || feedingType === "mixed" ? rightMin : null,
       spitUp,
-      notes: finalNotes || undefined,
+      notes: finalNotes || (isEdit ? "" : undefined),
       timestamp,
       formulaProductId: (feedingType === "formula" || feedingType === "mixed") ? selectedFormulaId : null,
     });
 
-    if (!isEdit && typeof window !== "undefined") {
-      try {
-        localStorage.removeItem("baby_active_nursing_timer");
-      } catch {}
-    }
   };
 
   return (
@@ -524,8 +512,9 @@ export function FeedingForm({
       {/* 🕒 时间选择 */}
       <CuteCard className="p-4 space-y-3">
         <FormSection title="记录时间">
-          <div className="flex items-center gap-2">
-            <div className="flex-1">
+          <CuteInput type="date" value={date} onChange={e => { setDate(e.target.value); setIsNow(false); }} />
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="min-w-0 flex-[1_1_9rem]">
               <CuteInput
                 type="time"
                 value={time}
@@ -539,6 +528,7 @@ export function FeedingForm({
               <button
                 type="button"
                 onClick={() => {
+                  setDate(getLocalDateStr());
                   setTime(getLocalTimeStr());
                   setIsNow(true);
                 }}
@@ -622,7 +612,7 @@ export function FeedingForm({
           size="lg"
           fullWidth={!isEdit}
           onClick={() => handleFormSubmit()}
-          disabled={saving}
+          disabled={saving || !validTime}
           className={`flex items-center justify-center gap-2 ${isEdit ? "flex-1" : ""}`}
         >
           <CheckCircle2 size={18} />

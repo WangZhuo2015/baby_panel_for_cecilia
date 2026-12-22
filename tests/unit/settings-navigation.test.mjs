@@ -18,7 +18,11 @@ const virtualModules = new Map([
   ["next/link", `export default function Link({ href, prefetch, ...props }) { return <a href={href} {...props} />; }`],
   ["next/navigation", `export function usePathname() { return window.location.pathname; } export function useRouter() { return { push(path) { window.location.href = path; } }; }`],
   // This virtual store keeps the harness independent from accounts and databases.
-  ["@/stores/useBabyStore", `export function useBabyStore(selector) { return selector({ baby: null }); }`],
+  ["@/stores/useBabyStore", `import { selectSettingsUsername } from "@/components/ui/modelSettingsAccess";
+    export function useBabyStore(selector) {
+      if (selector === selectSettingsUsername && !location.search) return "wangzhuo";
+      return selector({ baby: null, user: { username: "test_regular" }, authLoading: false });
+    }`],
   ["@/lib/age", `export function calculateAge() { return { label: '0月0天' }; }`],
   ["@/lib/quickai-bus", `export function openQuickAI() {}`],
   ["@/lib/drawer-bus", `export function openRecordDrawer() {}`],
@@ -75,7 +79,7 @@ function findChromiumExecutable() {
   );
 }
 
-test("desktop and mobile navigation expose a direct, active Settings link", async () => {
+test("desktop and mobile navigation expose a direct, active Settings link for signed-in accounts", async () => {
   const entry = `
     import React from "react";
     import { createRoot } from "react-dom/client";
@@ -261,6 +265,17 @@ test("desktop and mobile navigation expose a direct, active Settings link", asyn
           `PASS ${scenario.width}x${scenario.height} ${scenario.kind}: /settings active, ` +
           `${geometry.links.length} links, scrollWidth=${geometry.scrollWidth}; screenshot=${screenshotPath}`,
         );
+        await page.goto(baseUrl + "/?regular=1");
+        await visibleNav.waitFor();
+        assert.equal(await visibleNav.locator('a[href="/settings"]').count(), 1);
+        if (scenario.kind === "mobile") {
+          assert.deepEqual(await visibleNav.locator("a").evaluateAll(links => links.map(link => link.pathname)),
+            ["/", "/growth", "/food", "/health/vaccines", "/settings"]);
+          assert.ok(await visibleNav.locator("button").isVisible());
+        } else {
+          assert.ok(await visibleNav.locator('a[href="/family"]').isVisible());
+        }
+        assert.deepEqual(pageErrors, []);
       } finally {
         await page.close();
       }

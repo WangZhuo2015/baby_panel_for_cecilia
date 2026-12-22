@@ -1,5 +1,6 @@
 "use client";
 
+import { useBabyStore } from "@/stores/useBabyStore";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Home, TrendingUp, UtensilsCrossed, ShieldCheck, Sparkles, Settings } from "lucide-react";
@@ -18,15 +19,17 @@ const rightNavItems = [
 
 export function BottomNav() {
   const pathname = usePathname();
+  const showSettings = useBabyStore((state) => !state.authLoading && Boolean(state.user));
 
   const isActive = (path: string) => {
     if (path === "/") return pathname === "/" || pathname === "/today";
+    if (path === "/health/vaccines") return pathname.startsWith("/health/");
     return pathname.startsWith(path);
   };
 
   return (
     <nav aria-label="主导航" className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-md workbench:hidden bg-white/95 dark:bg-card/95 backdrop-blur-xl border-t border-primary-soft/40 dark:border-white/10 z-50 pb-[max(8px,env(safe-area-inset-bottom,0px))]">
-      <div className="grid grid-cols-6 items-end justify-items-center px-1 pt-1.5 pb-0.5">
+      <div className={`grid ${showSettings ? "grid-cols-6" : "grid-cols-5"} items-end justify-items-center px-1 pt-1.5 pb-0.5`}>
         {/* 左侧导航项 */}
         {leftNavItems.map((item) => {
           const Icon = item.icon;
@@ -67,7 +70,7 @@ export function BottomNav() {
         </div>
 
         {/* 右侧导航项 */}
-        {rightNavItems.map((item) => {
+        {rightNavItems.filter(item => item.path !== "/settings" || showSettings).map((item) => {
           const Icon = item.icon;
           const active = isActive(item.path);
           return (

@@ -21,9 +21,12 @@ const REPO_ROOT = path.resolve(__dirname, "..");
 
 // Business routes that require dual-mode mediation under BFF mode
 const REQUIRED_BUSINESS_ROUTES = [
+  "app/api/family/route.ts",
+  "app/api/family/members/route.ts",
   "app/api/records/feeding/route.ts",
   "app/api/records/diaper/route.ts",
   "app/api/records/sleep/route.ts",
+  "app/api/records/medication/route.ts",
   "app/api/food/logs/route.ts",
   "app/api/food/items/route.ts",
   "app/api/food/plans/route.ts",
@@ -44,7 +47,7 @@ const SPECIAL_WRITERS = [
     description: "Remote MCP Server (Coarse Tools)",
     check: (content) => {
       const hasBff = content.includes("GROWDESK_CONFIG.enabled");
-      const hasGrowDeskFetch = content.includes("growdeskFetch");
+      const hasGrowDeskFetch = /\b(?:growdeskFetch|mcpGrowdeskFetch)\b/.test(content);
       return hasBff && hasGrowDeskFetch;
     },
   },

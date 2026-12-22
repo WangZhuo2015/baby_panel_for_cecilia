@@ -9,7 +9,8 @@ import { validateUploadedImage, getUploadsDir } from "@/lib/upload";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
 export async function POST(request: Request) {
-  if (GROWDESK_CONFIG.enabled) return uploadAttachment(request, "medical_report");
+  const chat = new URL(request.url).searchParams.get("purpose") === "ai_input";
+  if (GROWDESK_CONFIG.enabled) return uploadAttachment(request, chat ? "ai_input" : "medical_report");
   try {
     const auth = await requireAuth(request);
     if (auth.errorResponse) return auth.errorResponse;
@@ -37,6 +38,11 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: validation.error || "图片格式不合法" }, { status: 400 });
     }
 
+    if (chat) {
+      if (buffer.length > 2_999_950) return NextResponse.json({ error: "请压缩图片后再发送" }, { status: 413 });
+      return NextResponse.json({ success: true, imageUrl: `data:${validation.mime};base64,${buffer.toString("base64")}` },
+        { headers: { "cache-control": "no-store" } });
+    }
     const ext = validation.ext || ".jpg";
     const randomHex = crypto.randomBytes(16).toString("hex");
     const filename = `${Date.now()}_${randomHex}${ext}`;

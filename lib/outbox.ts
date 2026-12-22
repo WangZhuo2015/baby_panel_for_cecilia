@@ -8,6 +8,10 @@ const DB_NAME = "baby-panel-outbox";
 const STORE = "pending";
 const VERSION = 2;
 
+export class QueuedRecordError extends Error {
+  constructor() { super("当前离线，记录已保存，联网后自动同步 ⏳"); }
+}
+
 export interface OutboxError {
   status?: number;
   code?: string;

@@ -1,7 +1,7 @@
 "use client";
 
 import { create } from "zustand";
-import { createAuthSlice } from "./slices/auth";
+import { clearScopedData, createAuthSlice, type AuthSlice } from "./slices/auth";
 import { createRecordsSlice } from "./slices/records";
 import { createGrowthSlice } from "./slices/growth";
 import { setOnUnauthorized as setHelperOnUnauthorized } from "./slices/helpers";
@@ -9,10 +9,6 @@ import { invalidateCache } from "@/lib/fetch-cache";
 export { invalidateCache } from "@/lib/fetch-cache";
 export { isAuthError } from "./slices/helpers";
 import type {
-  User,
-  Family,
-  FamilyMember,
-  BabyMember,
   Baby,
   FeedingRecord,
   SleepRecord,
@@ -39,16 +35,7 @@ import type {
   AiDailySummaryResult,
 } from "@/types";
 
-interface BabyStore {
-  user: User | null;
-  family: Family | null;
-  familyMembers: FamilyMember[];
-  babyMembers: BabyMember[];
-  babyMembersSupported: boolean;
-  families: Family[];
-  babies: Baby[];
-  selectedBabyId: string | null;
-  authLoading: boolean;
+interface BabyStore extends AuthSlice {
   baby: Baby | null;
   medicalReports: MedicalReport[];
   feedingRecords: FeedingRecord[];
@@ -82,17 +69,6 @@ interface BabyStore {
   aiTips: string[];
   aiTipsModel: unknown;
   aiError: string | null;
-  fetchUser: () => Promise<User | null>;
-  login: (data: { username: string; password: string }) => Promise<void>;
-  register: (data: { username: string; password: string; displayName?: string; inviteCode?: string; relation?: string }) => Promise<void>;
-  logout: () => Promise<void>;
-  joinFamily: (inviteCode: string, relation?: string) => Promise<{ message?: string }>;
-  fetchFamilyMembers: () => Promise<void>;
-  fetchBabyMembers: (babyId: string) => Promise<void>;
-  grantBabyMember: (babyId: string, userId: string, role?: BabyMember["role"]) => Promise<void>;
-  revokeBabyMember: (babyId: string, userId: string) => Promise<void>;
-  selectBaby: (babyId: string) => Promise<void>;
-  createFamilyInvite: (expiresInDays?: number) => Promise<{ inviteCode: string; expiresAt: string }>;
   fetchBaby: (force?: boolean) => Promise<void>;
   saveBaby: (data: { nickname: string; birthDate: string; gender: string; familyId?: string; gestationalAge?: number; gestationalDays?: number; avatarUrl?: string | null }) => Promise<void>;
   fetchFeedingRecords: (date?: string, force?: boolean) => Promise<void>;
@@ -198,6 +174,8 @@ if (typeof window !== "undefined") {
 setHelperOnUnauthorized(() => {
   const state = useBabyStore.getState();
   if (state.user) {
-    useBabyStore.setState({ user: null, family: null, families: [], babies: [], selectedBabyId: null, familyMembers: [], babyMembers: [], babyMembersSupported: false, baby: null, authLoading: false } as any);
+    invalidateCache();
+    clearScopedData(useBabyStore.setState);
+    useBabyStore.setState({ user: null, family: null, families: [], familyManagementSupported: false, babies: [], selectedBabyId: null, familyMembers: [], babyMembers: [], babyMembersSupported: false, baby: null, authLoading: false } as any);
   }
 });

@@ -1,4 +1,5 @@
 import React from 'react';
+import Link from 'next/link';
 import type { TimelineEntry } from '@/types';
 import { Baby, Moon, Droplets, UtensilsCrossed, Pill } from 'lucide-react';
 import { AgentBadge } from '@/components/ui/AgentBadge';
@@ -15,6 +16,7 @@ const iconMap: Record<TimelineEntry['type'], React.FC<{ size?: number; className
   diaper: Droplets,
   food: UtensilsCrossed,
   supplement: Pill,
+  medication: Pill,
 };
 
 const colorMap: Record<TimelineEntry['type'], string> = {
@@ -23,6 +25,7 @@ const colorMap: Record<TimelineEntry['type'], string> = {
   diaper: 'bg-sky/20 text-sky',
   food: 'bg-mint/20 text-mint',
   supplement: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400',
+  medication: 'bg-primary-light text-primary',
 };
 
 const TimelineImpl: React.FC<TimelineProps> = ({ items, onItemTap }) => {
@@ -71,9 +74,25 @@ const TimelineImpl: React.FC<TimelineProps> = ({ items, onItemTap }) => {
           </>
         );
 
+        const style = { animationDelay: `${Math.min(idx * 60, 600)}ms` };
+        const rowClassName = 'relative flex gap-3 pb-5 last:pb-0 animate-fade-in';
+        if (item.type === 'medication') {
+          return (
+            <Link
+              key={item.id}
+              href="/health/medication"
+              aria-label={`查看用药记录 ${item.detail ?? ''}`.trim()}
+              className={`${rowClassName} active:opacity-70 transition-opacity`}
+              style={style}
+            >
+              {content}
+            </Link>
+          );
+        }
+
         if (!onItemTap) {
           return (
-            <div key={item.id} className="relative flex gap-3 pb-5 last:pb-0 animate-fade-in" style={{ animationDelay: `${Math.min(idx * 60, 600)}ms` }}>
+            <div key={item.id} className={rowClassName} style={style}>
               {content}
             </div>
           );
@@ -85,8 +104,8 @@ const TimelineImpl: React.FC<TimelineProps> = ({ items, onItemTap }) => {
             type="button"
             onClick={() => onItemTap(item)}
             aria-label={`查看可对「${item.title}」执行的操作`}
-            className="relative flex gap-3 pb-5 last:pb-0 animate-fade-in w-full text-left active:opacity-70 transition-opacity"
-            style={{ animationDelay: `${Math.min(idx * 60, 600)}ms` }}
+            className={`${rowClassName} w-full text-left active:opacity-70 transition-opacity`}
+            style={style}
           >
             {content}
           </button>

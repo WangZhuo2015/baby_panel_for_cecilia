@@ -49,6 +49,11 @@ export function VoiceConfirmEntry({ contextType }: VoiceConfirmEntryProps) {
   }, [showToast]);
 
   const parseText = async (text: string) => {
+    if (!baby?.id || useBabyStore.getState().baby?.id !== baby.id) {
+      setBusy(null);
+      showToast("请确认当前宝宝后重新录音");
+      return;
+    }
     setBusy("parse");
     try {
       const res = await fetch("/api/ai/parse-record", {
@@ -57,6 +62,7 @@ export function VoiceConfirmEntry({ contextType }: VoiceConfirmEntryProps) {
         body: JSON.stringify({ text, contextType, babyId: baby?.id }),
       });
       const data = await res.json().catch(() => ({}));
+      if (useBabyStore.getState().baby?.id !== baby.id) return;
       if (!res.ok) throw new Error(data.error || "整理失败");
       const list = Array.isArray(data.actions) ? data.actions : [];
       setParseModel(data.llm);

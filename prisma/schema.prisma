@@ -72,6 +72,7 @@ model Baby {
   feedingRecords      FeedingRecord[]
   sleepRecords        SleepRecord[]
   diaperRecords       DiaperRecord[]
+  medicationRecords   MedicationRecord[]
   growthMeasurements  GrowthMeasurement[]
   foodLogRecords      FoodLogRecord[]
   foodPlans           FoodPlan[]
@@ -238,6 +239,29 @@ model DiaperRecord {
   createdAt       DateTime @default(now())
 
   @@index([babyId, timestamp])
+  @@unique([babyId, clientId])
+}
+
+model MedicationRecord {
+  id             String   @id @default(uuid())
+  babyId         String
+  baby           Baby     @relation(fields: [babyId], references: [id], onDelete: Cascade)
+  medicineName   String
+  doseAmount     Float
+  doseUnit       String
+  administeredAt DateTime
+  notes          String?
+  recordedById   String
+  source         String
+  sourceAgent    String?
+  clientId       String?
+  clientHash     String?
+  version        Int      @default(1)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  deletedAt      DateTime?
+
+  @@index([babyId, deletedAt, administeredAt, id], map: "MedicationRecord_babyId_deletedAt_administeredAt_id_idx")
   @@unique([babyId, clientId])
 }
 

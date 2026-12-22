@@ -1,3 +1,6 @@
+import { getLocalDateStr } from "@/lib/date";
+import { fetchCompleteList } from "./paged-list";
+import { isoTimestamp, wireVersion } from "./bridge-protocol";
 import crypto from "node:crypto";
 import { BridgeError, pathId, requireData, type BridgeFetch, type BridgeResult } from "./bridge-protocol";
 import type { LegacyRecordKind } from "./record-list";
@@ -52,4 +55,30 @@ export function requireWriteData<T>(response: BridgeResult<T>, message: string):
   }
   if (response.data === null) throw new BridgeError(502, "UPSTREAM_INVALID_RESPONSE", message);
   return response.data;
+}
+
+// A delete by date means the latest record on that day. Calendar fields on
+// food and health records are already local dates, unlike event instants.
+export async function latestRecordOnDate(fetchApi: BridgeFetch, token: string, babyId: string, kind: string, date: string) {
+  const resources = new Map([
+    ["growth", "growth-measurements"], ["medical_report", "medical-reports"], ["vaccine", "vaccines/records"],
+    ...["feeding", "sleep", "diaper", "food", "supplement"].map(name => [name, `records/${name}`] as const),
+  ]);
+  const resource = resources.get(kind);
+  if (!resource) throw new Error("不支持按日期删除这种记录");
+  const rows = await fetchCompleteList<Record<string, unknown>>(fetchApi, token, `/api/v1/babies/${pathId(babyId)}/${resource}`);
+  let latest: { id: string; version: string; time: number } | undefined;
+  for (const row of rows) {
+    if (row.babyId !== babyId) throw new Error("记录归属不一致，请刷新核对");
+    const instant = kind === "sleep" ? row.startedAt ?? row.startTime : row.occurredAt;
+    const day = kind === "food" ? row.recordDate ?? row.date
+      : kind === "growth" ? row.measurementDate ?? row.date
+      : kind === "medical_report" ? row.reportDate ?? row.date
+      : kind === "vaccine" ? row.completedDate ?? row.administeredDate ?? row.scheduledDate ?? row.date
+      : getLocalDateStr(new Date(isoTimestamp(instant)));
+    if (day !== date) continue;
+    const time = Date.parse(isoTimestamp(instant ?? row.createdAt));
+    if (!latest || latest.time < time) latest = { id: pathId(row.id), version: wireVersion(row.version), time };
+  }
+  return latest;
 }

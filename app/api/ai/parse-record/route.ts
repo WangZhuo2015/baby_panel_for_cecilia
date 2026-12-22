@@ -1,3 +1,4 @@
+import { denyModelOverrides } from "@/lib/llm-access";
 import { llmFetch } from "@/lib/llm-provenance";
 import { hasCurrentLlmConfiguration } from "@/lib/llm-context";
 import { llmRoute } from "@/lib/llm-route";
@@ -56,6 +57,8 @@ async function handlePOST(request: Request) {
   }
 
   const body = await request.json().catch(() => ({}));
+  const override = denyModelOverrides(body);
+  if (override) return override;
   const text = typeof body.text === "string" ? body.text.trim() : "";
   const contextType = typeof body.contextType === "string" ? body.contextType : "general";
   const babyId = typeof body.babyId === "string" ? body.babyId : undefined;
@@ -83,9 +86,9 @@ ${HINT[contextType] || "按实际内容选择类型。"}
 
 输出：{"actions":[{"type":"feeding|sleep|diaper|growth|food|medical_report","data":{...}}]}
 
-feeding.data: type(breast|formula|bottle_breast|mixed), amountMl?, durationMinutes?, timestamp?(HH:mm), notes?
-sleep.data: startTime(HH:mm), endTime(HH:mm), type(day|night), notes?
-diaper.data: type(pee|poop|both), poopColor?(yellow|green|brown|other), poopConsistency?(loose|paste|formed), timestamp?(HH:mm), notes?
+feeding.data: type(breast|formula|bottle_breast|mixed), amountMl?, leftMinutes?, rightMinutes?, durationMinutes?(侧别未知时只填总时长), date?, timestamp?(HH:mm), notes?
+sleep.data: date?(入睡日), startTime(HH:mm), endTime(HH:mm), type(day|night), notes?
+diaper.data: type(pee|poop|both), poopColor?(yellow|green|brown|other), poopConsistency?(loose|paste|formed), date?, timestamp?(HH:mm), notes?
 growth.data: weightKg?, heightCm?, headCircumferenceCm?, date?, notes?
 food.data: date?, time?(HH:mm), foods(string[]), portion?(little|half|most|all), acceptance?(1-5), babyState?(happy|neutral|rejected), hasAbnormal?, abnormalNotes?
 不要假装已经保存。`;

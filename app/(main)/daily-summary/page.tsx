@@ -27,6 +27,8 @@ import {
   Lightbulb,
 } from "lucide-react";
 import { useBabyStore } from "@/stores/useBabyStore";
+import { request, GROWDESK_EXTENDED_REPRESENTATION_HEADERS } from "@/stores/slices/helpers";
+import type { TimelineEntry } from "@/types";
 import { CuteCard } from "@/components/ui/CuteCard";
 import { CuteButton } from "@/components/ui/CuteButton";
 import { StatCard } from "@/components/ui/StatCard";
@@ -77,8 +79,7 @@ export default function DailySummaryPage() {
   const searchParams = useSearchParams();
 
   const baby = useBabyStore((s) => s.baby);
-  const timeline = useBabyStore((s) => s.timeline);
-  const fetchTimeline = useBabyStore((s) => s.fetchTimeline);
+  const userId = useBabyStore((s) => s.user?.id);
   const fetchBaby = useBabyStore((s) => s.fetchBaby);
 
   const todayStr = getLocalDateStr();
@@ -87,6 +88,10 @@ export default function DailySummaryPage() {
   const [selectedDate, setSelectedDate] = useState<string>(
     isValidDateStr(initialDate) ? initialDate : yesterdayStr
   );
+  // The shared dashboard timeline is refreshed for today by background polling.
+  const scope = JSON.stringify([userId, baby?.id, selectedDate]);
+  const [details, setDetails] = useState<{ scope: string; items: TimelineEntry[]; failed?: boolean }>();
+  const timeline = details?.scope === scope ? details.items : [];
 
   const [summary, setSummary] = useState<AiDailySummaryResult | null>(null);
   const [scheduledSummary, setScheduledSummary] = useState<ScheduledDailySummary | null>(null);
@@ -189,9 +194,23 @@ export default function DailySummaryPage() {
   useEffect(() => {
     if (!baby?.id) return;
     void loadDailySummary(baby.id, selectedDate);
-    void fetchTimeline(selectedDate, true);
     return () => abortRef.current?.abort();
-  }, [baby?.id, selectedDate, fetchTimeline]);
+  }, [baby?.id, selectedDate]);
+
+  useEffect(() => {
+    if (!userId || !baby?.id) return;
+    const controller = new AbortController();
+    const query = new URLSearchParams({ babyId: baby.id, date: selectedDate });
+    void request<TimelineEntry[]>(`/api/records/timeline?${query}`, {
+      headers: GROWDESK_EXTENDED_REPRESENTATION_HEADERS,
+      signal: controller.signal,
+    }).then(items => {
+      if (!controller.signal.aborted) setDetails({ scope, items });
+    }).catch(() => {
+      if (!controller.signal.aborted) setDetails({ scope, items: [], failed: true });
+    });
+    return () => controller.abort();
+  }, [scope, userId, baby?.id, selectedDate]);
 
   const handlePrevDay = () => {
     updateSelectedDate(addDays(selectedDate, -1));
@@ -744,7 +763,7 @@ ${summary.sections.tomorrowTips}
             >
               <div className="flex items-center gap-2">
                 <Clock size={15} className="text-primary" />
-                <span>查看 {selectedDate} 详细时间轴明细 ({timeline.length}条记录)</span>
+                <span>查看 {selectedDate} 详细时间轴明细 ({details?.scope !== scope ? "加载中" : details.failed ? "加载失败" : `${timeline.length}条记录`})</span>
               </div>
               <ChevronRight size={16} className={`transform transition-transform ${showTimeline ? "rotate-90 text-primary" : "text-text-muted"}`} />
             </button>

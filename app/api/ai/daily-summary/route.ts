@@ -1,3 +1,4 @@
+import { denyModelOverrides } from "@/lib/llm-access";
 import { llmRoute } from "@/lib/llm-route";
 import { NextResponse } from "next/server";
 import { requireAuth, requireBaby } from "@/lib/api-helpers";
@@ -111,6 +112,8 @@ async function handlePOST(request: Request) {
       const bffSession = await resolveBffSession(request);
       if (!bffSession) return NextResponse.json({ error: "Unauthorized: 会话无效或已过期" }, { status: 401 });
       const body = await request.json().catch(() => ({}));
+      const override = denyModelOverrides(body);
+      if (override) return override;
       const { babyId: requestedBabyId, date: dateParam, force } = body;
 
       const date = dateParam && isValidDateStr(dateParam) ? dateParam : getLocalDateStr();
@@ -150,6 +153,8 @@ async function handlePOST(request: Request) {
     }
 
     const body = await request.json().catch(() => ({}));
+    const override = denyModelOverrides(body);
+    if (override) return override;
     const { babyId, date: dateParam, force } = body;
 
     const date = dateParam && isValidDateStr(dateParam) ? dateParam : getLocalDateStr();

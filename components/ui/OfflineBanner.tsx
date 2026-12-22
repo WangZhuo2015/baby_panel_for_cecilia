@@ -45,12 +45,15 @@ export const OfflineBanner: React.FC = () => {
       if (!identity) return;
       const ownedItems = await listPending({ userId: identity.userId });
       if (ownedItems.length === 0 || !matchesReplayIdentity(useBabyStore.getState, identity)) return;
-      await flushOutbox({
+      const result = await flushOutbox({
         activeUserId: identity.userId,
         activeFamilyId: identity.familyId,
         activeBabyId: identity.babyId,
         isCurrentIdentity: () => matchesReplayIdentity(useBabyStore.getState, identity),
       });
+      if (result.flushed && matchesReplayIdentity(useBabyStore.getState, identity)) {
+        await useBabyStore.getState().refreshAll();
+      }
     } finally {
       flushingRef.current = false;
       setFlushing(false);

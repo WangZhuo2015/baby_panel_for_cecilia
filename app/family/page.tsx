@@ -2,14 +2,13 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import Link from "next/link";
 import { AppHeader } from "@/components/ui/AppHeader";
 import { CuteCard } from "@/components/ui/CuteCard";
 import { CuteButton } from "@/components/ui/CuteButton";
-import { CuteInput } from "@/components/ui/CuteInput";
+import { FamilyControls, type RunFamilyAction } from "./FamilyControls";
 import { useToast } from "@/components/ui/Toast";
 import { useBabyStore } from "@/stores/useBabyStore";
-import { Users, Copy, Check, UserPlus, LogOut, ShieldCheck, Smartphone, Sparkles, ChevronRight, Baby, Camera, Link as LinkIcon, Share2, BookOpen, Key, Bot, Mic } from "lucide-react";
+import { Users, Copy, Check, LogOut, ShieldCheck, Smartphone, Sparkles, ChevronRight, Baby, Camera, Link as LinkIcon, Share2, BookOpen, Key, Bot } from "lucide-react";
 import { InstallGuideModal } from "@/components/ui/InstallGuideModal";
 import { FeatureTourModal } from "@/components/ui/FeatureTourModal";
 import { PersonalTokenModal } from "@/components/user/PersonalTokenModal";
@@ -36,7 +35,10 @@ export default function FamilyPage() {
     grantBabyMember,
     revokeBabyMember,
     fetchBaby,
-    joinFamily,
+    familyManagementSupported,
+    updateFamilyMember,
+    removeFamilyMember,
+    leaveFamily,
     selectBaby,
     createFamilyInvite,
     logout,
@@ -45,8 +47,27 @@ export default function FamilyPage() {
   const [copied, setCopied] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedText, setCopiedText] = useState(false);
-  const [joinCode, setJoinCode] = useState("");
-  const [joining, setJoining] = useState(false);
+  const [managing, setManaging] = useState(false);
+  const myRole = familyMembers.find(member => member.userId === user?.id)?.role;
+  const admin = myRole === "admin";
+  const currentBabies = babies.filter(item => item.familyId === family?.id);
+  const canManageBaby = (admin || myRole === "member") && babyMembers.some(item => item.userId === user?.id && item.role === "admin");
+
+  const run: RunFamilyAction = async (action, message) => {
+    if (managing) return false;
+    setManaging(true);
+    try {
+      await action();
+      showToast(message, "success");
+      return true;
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "操作失败，请稍后重试", "error");
+      return false;
+    } finally {
+      setManaging(false);
+    }
+  };
+
   const [isInstallModalOpen, setIsInstallModalOpen] = useState(false);
   const [isTourModalOpen, setIsTourModalOpen] = useState(false);
   const [isTokenModalOpen, setIsTokenModalOpen] = useState(false);
@@ -56,20 +77,18 @@ export default function FamilyPage() {
   const [updatingBabyMember, setUpdatingBabyMember] = useState<string | null>(null);
 
   useEffect(() => {
-    fetchBaby();
-    fetchUser().then((u) => {
-      if (!u) {
-        router.push("/login");
-      } else {
-        fetchFamilyMembers();
-      }
+    void fetchUser().then(u => {
+      if (!u) router.replace("/login");
     });
-  }, [fetchBaby, fetchUser, fetchFamilyMembers, router]);
+  }, [fetchUser, router]);
 
   useEffect(() => {
-    if (user) fetchBabyMembers(selectedBabyId ?? "");
-  }, [user, selectedBabyId, fetchBabyMembers]);
+    if (user?.id && family?.id) void fetchFamilyMembers();
+  }, [user?.id, family?.id, fetchFamilyMembers]);
 
+  useEffect(() => {
+    if (user?.id && family?.id) void fetchBabyMembers(selectedBabyId ?? "");
+  }, [user?.id, family?.id, selectedBabyId, fetchBabyMembers]);
 
   const getInviteUrl = () => {
     if (typeof window === "undefined" || !family?.inviteCode) return "";
@@ -103,58 +122,49 @@ export default function FamilyPage() {
     }
   };
 
-  const handleCopyCode = () => {
+  const copy = async (value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch {
+      showToast("无法访问剪贴板，请长按选择并复制邀请码", "error");
+      return false;
+    }
+  };
+
+  const handleCopyCode = async () => {
     if (!family?.inviteCode) return;
-    navigator.clipboard.writeText(family.inviteCode);
+    if (!await copy(family.inviteCode)) return;
     setCopied(true);
     showToast("家庭邀请码已复制到剪贴板 📋");
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const handleCopyLink = () => {
+  const handleCopyLink = async () => {
     const url = getInviteUrl();
     if (!url) return;
-    navigator.clipboard.writeText(url);
+    if (!await copy(url)) return;
     setCopiedLink(true);
-    showToast("专属邀请链接已复制，发给家人点击即可一键加入 ✨");
+    showToast("注册链接已复制，已有账号可直接使用邀请码");
     setTimeout(() => setCopiedLink(false), 2000);
   };
 
-  const handleCopyInviteText = () => {
+  const handleCopyInviteText = async () => {
     const url = getInviteUrl();
     if (!url) return;
-    const babyName = baby?.nickname || "宝宝";
-    const text = `🍼 快来加入【${babyName}】的家庭育儿空间！点击专属链接直接加入，全家一起记录喂奶、睡眠与生长健康：\n${url}`;
-    navigator.clipboard.writeText(text);
+    const text = `邀请你加入【${family?.name}】。已有账号请在家庭管理中输入邀请码 ${family?.inviteCode}，新账号可点击链接注册。宝宝记录需另行授权。\n${url}`;
+    if (!await copy(text)) return;
     setCopiedText(true);
     showToast("完整邀请文案已复制，可直接粘贴微信分享给家人 💌");
     setTimeout(() => setCopiedText(false), 2000);
   };
 
-  const handleJoin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!joinCode.trim()) {
-      showToast("请输入邀请码");
-      return;
-    }
-    setJoining(true);
-    try {
-      const result = await joinFamily(joinCode.trim());
-      showToast(result.message || "成功加入家庭！");
-      setJoinCode("");
-    } catch (err: any) {
-      showToast(err?.message || "加入家庭失败，请检查邀请码");
-    } finally {
-      setJoining(false);
-    }
-  };
-
-  const handleGrantBabyAccess = async (userId: string) => {
+  const handleGrantBabyAccess = async (userId: string, role: "admin" | "member" = "member") => {
     if (!selectedBabyId || updatingBabyMember) return;
     setUpdatingBabyMember(userId);
     try {
-      await grantBabyMember(selectedBabyId, userId);
-      showToast("已授权该成员访问当前宝宝", "success");
+      await grantBabyMember(selectedBabyId, userId, role);
+      showToast(role === "admin" ? "已设为宝宝管理员" : "已授权该成员访问当前宝宝", "success");
     } catch (err: any) {
       showToast(err?.message || "授权宝宝访问失败，请稍后重试", "error");
     } finally {
@@ -197,10 +207,12 @@ export default function FamilyPage() {
 
   const [refreshing, setRefreshing] = useState(false);
   const handleRefresh = async () => {
-    if (refreshing) return;
+    if (refreshing || managing || creatingInvite || switchingBaby || updatingBabyMember) return;
     setRefreshing(true);
     try {
-      await Promise.all([fetchBaby(true), fetchUser(), fetchFamilyMembers()]);
+      await fetchUser(true);
+      const current = useBabyStore.getState();
+      await Promise.all([fetchFamilyMembers(), current.selectedBabyId && fetchBaby(true), current.family && fetchBabyMembers(current.selectedBabyId ?? "")]);
     } finally {
       setTimeout(() => setRefreshing(false), 500);
     }
@@ -208,326 +220,312 @@ export default function FamilyPage() {
 
   return (
     <div className="min-h-screen bg-bg-canvas px-4 pt-4 pb-28 max-w-4xl mx-auto">
-      <AppHeader title="家庭成员与共享" showBack onRefresh={handleRefresh} refreshing={refreshing} />
+      <AppHeader title="家庭管理" showBack onRefresh={handleRefresh} refreshing={refreshing} />
+      {user && (
+        <fieldset className="min-w-0" disabled={managing || refreshing || creatingInvite || !!switchingBaby || !!updatingBabyMember}>
+          <FamilyControls key={user.id + ":" + (family?.id ?? "")} admin={admin} run={run} />
+          {family && (
+            <>
+              {(admin || (!familyManagementSupported && family.inviteCode)) && (
+              <CuteCard variant="gradient" className="mb-5 shadow-card">
+                <h2 className="flex items-center gap-2 mb-2 font-bold text-text-primary">
+                  <Users className="text-primary" size={20} /> 邀请家人
+                </h2>
+                <p className="text-xs text-text-secondary mb-4 leading-relaxed">
+                  {familyManagementSupported
+                    ? "每个邀请码仅可使用一次，7 天内有效。加入家庭后，宝宝管理员可按宝宝单独授权。"
+                    : "把邀请码分享给家人，加入家庭后可共享喂奶、睡眠、成长与疫苗全部记录。"}
+                </p>
 
-      {/* Family Info & Invite Card */}
-      <CuteCard variant="gradient" className="mt-4 mb-5 shadow-card">
-        <div className="flex items-center justify-between mb-3">
-          <div className="flex items-center gap-2">
-            <Users className="text-primary" size={20} />
-            <h2 className="text-base font-bold text-text-primary">
-              {family?.name || "家庭育儿空间"}
-            </h2>
-          </div>
-          <span className="text-xs px-2.5 py-0.5 rounded-full bg-white dark:bg-card border border-primary/20 text-primary font-medium shadow-2xs">
-            {familyMembers.length} 位成员
-          </span>
-        </div>
-
-        <p className="text-xs text-text-secondary mb-4 leading-relaxed">
-          {babyMembersSupported
-            ? "把专属链接或邀请码分享给家人。加入家庭后，宝宝管理员还可以按宝宝单独授权访问记录。"
-            : "把专属链接或邀请码分享给宝爸、爷爷奶奶、姥姥姥爷或看护人员，点击即可直接加入，共享喂奶、睡眠、成长与疫苗全部记录。"}
-        </p>
-
-        {/* 邀请码与快捷操作栏 */}
-        <div className="bg-white dark:bg-card rounded-2xl p-3.5 border border-primary/25 shadow-xs space-y-3">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <span className="text-[11px] text-text-secondary dark:text-gray-400 block font-medium">家庭一次性邀请码</span>
-              <span className="text-xl font-mono font-bold tracking-widest text-primary">
-                {family?.inviteCode || "尚未生成"}
-              </span>
-              {family?.inviteExpiresAt && (
-                <span className="text-[10px] text-text-muted block mt-0.5">
-                  有效期至 {new Date(family.inviteExpiresAt).toLocaleString("zh-CN")}
-                </span>
-              )}
-            </div>
-            {family?.inviteCode ? (
-              <CuteButton size="sm" variant="secondary" onClick={handleCopyCode}>
-                {copied ? <Check size={14} className="mr-1" /> : <Copy size={14} className="mr-1" />}
-                {copied ? "已复制码" : "复制邀请码"}
-              </CuteButton>
-            ) : (
-              <CuteButton size="sm" variant="primary" onClick={handleCreateInvite} disabled={creatingInvite}>
-                <Key size={14} className="mr-1" />
-                {creatingInvite ? "生成中..." : "生成邀请码"}
-              </CuteButton>
-            )}
-          </div>
-
-          {/* 快捷专属链接与文案 */}
-          {family?.inviteCode && (
-            <div className="pt-2.5 border-t border-divider/60 flex flex-col sm:flex-row gap-2">
-              <CuteButton
-                size="sm"
-                variant="primary"
-                onClick={handleCopyLink}
-                className="flex-1 justify-center"
-              >
-                {copiedLink ? <Check size={14} className="mr-1.5" /> : <LinkIcon size={14} className="mr-1.5" />}
-                {copiedLink ? "链接已复制" : "复制专属加入链接"}
-              </CuteButton>
-
-              <CuteButton
-                size="sm"
-                variant="secondary"
-                onClick={handleCopyInviteText}
-                className="flex-1 justify-center"
-              >
-                {copiedText ? <Check size={14} className="mr-1.5" /> : <Share2 size={14} className="mr-1.5" />}
-                {copiedText ? "文案已复制" : "复制微信邀请文案"}
-              </CuteButton>
-            </div>
-          )}
-        </div>
-      </CuteCard>
-
-      <Link
-        href="/family/passport"
-        aria-label="打开 Passport 语音设备配对与管理"
-        className="block mb-5 rounded-[24px] outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
-      >
-        <CuteCard className="p-4 bg-gradient-to-r from-sky-50/80 via-primary-light/50 to-indigo-50/60 dark:from-sky-950/20 dark:via-primary/10 dark:to-indigo-950/20 border border-primary/25 hover:shadow-md transition-all">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-primary to-sky-600 text-white flex items-center justify-center shadow-button shrink-0">
-                <Mic size={20} />
-              </div>
-              <div className="min-w-0">
-                <p className="text-sm font-bold text-text-primary">Passport 语音设备</p>
-                <p className="text-xs text-text-secondary mt-0.5">配对设备、查看连接记录或撤销访问</p>
-              </div>
-            </div>
-            <ChevronRight size={18} className="text-text-muted shrink-0" />
-          </div>
-        </CuteCard>
-      </Link>
-
-
-      {families.length > 1 && (
-        <CuteCard className="p-3.5 mb-5">
-          <p className="text-xs font-semibold text-text-secondary mb-2">已加入的家庭</p>
-          <div className="flex flex-wrap gap-2">
-            {families.map((item) => (
-              <span
-                key={item.id}
-                className={item.id === family?.id
-                  ? "px-2.5 py-1 rounded-full bg-primary text-white text-xs font-medium"
-                  : "px-2.5 py-1 rounded-full bg-primary-soft/50 text-text-secondary text-xs"}
-              >
-                {item.name}
-              </span>
-            ))}
-          </div>
-        </CuteCard>
-      )}
-
-      {babies.length > 1 && (
-        <CuteCard className="p-3.5 mb-5">
-          <p className="text-xs font-semibold text-text-secondary mb-2">选择当前宝宝</p>
-          <div className="grid grid-cols-2 gap-2">
-            {babies.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handleSelectBaby(item.id)}
-                disabled={Boolean(switchingBaby)}
-                className={item.id === selectedBabyId
-                  ? "flex items-center gap-2 rounded-xl border border-primary bg-primary-soft/60 px-2.5 py-2 text-left"
-                  : "flex items-center gap-2 rounded-xl border border-divider px-2.5 py-2 text-left hover:border-primary/50"}
-              >
-                {item.avatarUrl ? (
-                  <BabyAvatar src={item.avatarUrl} alt={item.nickname} size={30} />
-                ) : (
-                  <span className="w-[30px] h-[30px] rounded-full bg-primary-soft flex items-center justify-center"><Baby size={16} className="text-primary" /></span>
-                )}
-                <span className="min-w-0">
-                  <span className="block text-xs font-semibold truncate">{item.nickname}</span>
-                  <span className="block text-[10px] text-text-muted truncate">
-                    {families.find((familyItem) => familyItem.id === item.familyId)?.name || "家庭"}
-                  </span>
-                </span>
-              </button>
-            ))}
-          </div>
-        </CuteCard>
-      )}
-
-      {/* Baby Info & Avatar Card */}
-      <h3 className="text-sm font-semibold text-text-secondary mb-2 px-1">宝宝档案</h3>
-      <CuteCard
-        className="p-3.5 mb-6 bg-gradient-to-r from-primary-light/70 via-pink-50/50 to-lavender/15 border border-primary/25 cursor-pointer hover:shadow-md transition-all"
-        onClick={() => router.push("/onboarding")}
-      >
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="relative">
-              <div className="w-12 h-12 rounded-full bg-primary-soft flex items-center justify-center overflow-hidden shadow-soft">
-                {baby?.avatarUrl ? (
-                  <BabyAvatar src={baby.avatarUrl} alt={baby.nickname} size={48} />
-                ) : (
-                  <Baby size={24} className="text-primary" />
-                )}
-              </div>
-              <div className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-primary text-white flex items-center justify-center shadow-xs">
-                <Camera size={11} />
-              </div>
-            </div>
-            <div>
-              <p className="text-sm font-bold text-text-primary flex items-center gap-1.5">
-                {baby?.nickname || "未设置宝宝"}
-                <span className="text-xs font-normal text-text-secondary">
-                  {baby?.gender === "male" ? "👦" : "👧"}
-                </span>
-              </p>
-              <p className="text-xs text-primary font-medium mt-0.5 flex items-center gap-0.5">
-                点击更换头像与修改宝宝信息
-              </p>
-            </div>
-          </div>
-          <ChevronRight size={18} className="text-text-muted" />
-        </div>
-      </CuteCard>
-
-      {/* Member list */}
-      <h3 className="text-sm font-semibold text-text-secondary mb-3 px-1">当前家庭成员</h3>
-      <div className="space-y-2.5 mb-6">
-        {familyMembers.map((member) => (
-          <CuteCard key={member.id} className="p-3.5 flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-full bg-primary-soft text-primary font-bold flex items-center justify-center text-sm shadow-soft">
-                {member.displayName.slice(0, 1)}
-              </div>
-              <div>
-                <div className="flex items-center gap-1.5">
-                  <span className="text-sm font-bold text-text-primary">
-                    {member.displayName}
-                  </span>
-                  {member.userId === user?.id && (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-mint/15 text-mint font-medium">
-                      我
-                    </span>
-                  )}
-                  {member.role === "admin" && (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-primary/10 text-primary font-medium flex items-center gap-0.5">
-                      <ShieldCheck size={10} /> 创建者
-                    </span>
-                  )}
-                </div>
-                <span className="text-xs text-text-muted">
-                  {member.username ? "@" + member.username + " · " : ""}{member.relation ? (relationLabels[member.relation] || member.relation) : "已授权成员"}
-                </span>
-              </div>
-            </div>
-          </CuteCard>
-        ))}
-      </div>
-
-      {/* Baby-level access control */}
-      {babyMembersSupported && (
-        <>
-          <h3 className="text-sm font-semibold text-text-secondary mb-3 px-1">宝宝访问权限</h3>
-          {baby && selectedBabyId ? (
-        <CuteCard className="p-4 mb-6">
-          <div className="flex items-start justify-between gap-3 mb-3">
-            <div>
-              <p className="text-sm font-bold text-text-primary">{baby.nickname} 的授权成员</p>
-              <p className="text-[11px] text-text-secondary mt-1 leading-relaxed">
-                加入家庭只建立家庭关系；只有这里列出的成员才能访问这个宝宝的记录。
-              </p>
-            </div>
-            <ShieldCheck size={18} className="text-primary shrink-0 mt-0.5" />
-          </div>
-
-          <div className="space-y-2">
-            {babyMembers.length === 0 ? (
-              <p className="text-xs text-text-muted py-2">暂时没有可显示的授权成员。</p>
-            ) : babyMembers.map((member) => {
-              const familyMember = familyMembers.find((item) => item.userId === member.userId);
-              const isCurrentUser = member.userId === user?.id;
-              const roleLabel = member.role === "admin" ? "宝宝管理员" : member.role === "viewer" ? "仅查看" : "可编辑记录";
-              return (
-                <div key={`${member.babyId}:${member.userId}`} className="flex items-center justify-between gap-3 rounded-xl border border-divider px-3 py-2.5">
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-text-primary truncate">
-                      {familyMember?.displayName || member.displayName}
-                      {isCurrentUser && <span className="ml-1.5 text-[10px] text-mint">当前账号</span>}
-                    </p>
-                    <p className="text-[10px] text-text-muted truncate">
-                      {familyMember?.username ? `@${familyMember.username} · ` : ""}{roleLabel}
-                    </p>
+                {/* 邀请码与快捷操作栏 */}
+                <div className="bg-white dark:bg-card rounded-2xl p-3.5 border border-primary/25 shadow-xs space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <span className="text-[11px] text-text-secondary dark:text-gray-400 block font-medium">家庭一次性邀请码</span>
+                      <span className="select-all break-all text-xl font-mono font-bold tracking-widest text-primary">
+                        {family?.inviteCode || "尚未生成"}
+                      </span>
+                      {family?.inviteExpiresAt && (
+                        <span className="text-[10px] text-text-muted block mt-0.5">
+                          有效期至 {new Date(family.inviteExpiresAt).toLocaleString("zh-CN")}
+                        </span>
+                      )}
+                    </div>
+                    {family?.inviteCode ? (
+                      <CuteButton size="sm" variant="secondary" onClick={handleCopyCode}>
+                        {copied ? <Check size={14} className="mr-1" /> : <Copy size={14} className="mr-1" />}
+                        {copied ? "已复制码" : "复制邀请码"}
+                      </CuteButton>
+                    ) : (
+                      <CuteButton size="sm" variant="primary" onClick={handleCreateInvite} disabled={creatingInvite}>
+                        <Key size={14} className="mr-1" />
+                        {creatingInvite ? "生成中..." : "生成邀请码"}
+                      </CuteButton>
+                    )}
                   </div>
-                  {babyMembers.some((item) => item.userId === user?.id && item.role === "admin") && !isCurrentUser && (
-                    <CuteButton
-                      size="sm"
-                      variant="secondary"
-                      onClick={() => handleRevokeBabyAccess(member.userId)}
-                      disabled={Boolean(updatingBabyMember)}
-                    >
-                      {updatingBabyMember === member.userId ? "处理中..." : "撤回访问"}
-                    </CuteButton>
+
+                  {/* 快捷专属链接与文案 */}
+                  {family?.inviteCode && (
+                    <div className="pt-2.5 border-t border-divider/60 flex flex-col sm:flex-row gap-2">
+                      <CuteButton
+                        size="sm"
+                        variant="primary"
+                        onClick={handleCopyLink}
+                        className="flex-1 justify-center"
+                      >
+                        {copiedLink ? <Check size={14} className="mr-1.5" /> : <LinkIcon size={14} className="mr-1.5" />}
+                        {copiedLink ? "链接已复制" : "复制专属加入链接"}
+                      </CuteButton>
+
+                      <CuteButton
+                        size="sm"
+                        variant="secondary"
+                        onClick={handleCopyInviteText}
+                        className="flex-1 justify-center"
+                      >
+                        {copiedText ? <Check size={14} className="mr-1.5" /> : <Share2 size={14} className="mr-1.5" />}
+                        {copiedText ? "文案已复制" : "复制微信邀请文案"}
+                      </CuteButton>
+                    </div>
                   )}
                 </div>
-              );
-            })}
-          </div>
-
-          {babyMembers.some((item) => item.userId === user?.id && item.role === "admin") && (
-            <div className="mt-3 pt-3 border-t border-divider/70 space-y-2">
-              <p className="text-[11px] font-semibold text-text-secondary">授权当前家庭成员</p>
-              {familyMembers.filter((member) => !babyMembers.some((item) => item.userId === member.userId)).map((member) => (
-                <div key={member.userId} className="flex items-center justify-between gap-3 rounded-xl bg-primary-soft/25 px-3 py-2.5">
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-text-primary truncate">{member.displayName}</p>
-                    <p className="text-[10px] text-text-muted truncate">
-                      {member.username ? `@${member.username} · ` : ""}已加入家庭，等待宝宝授权
-                    </p>
-                  </div>
-                  <CuteButton
-                    size="sm"
-                    variant="primary"
-                    onClick={() => handleGrantBabyAccess(member.userId)}
-                    disabled={Boolean(updatingBabyMember)}
-                  >
-                    {updatingBabyMember === member.userId ? "处理中..." : "授权访问"}
-                  </CuteButton>
-                </div>
-              ))}
-              {familyMembers.every((member) => babyMembers.some((item) => item.userId === member.userId)) && (
-                <p className="text-[11px] text-text-muted">当前家庭成员都已获得此宝宝的访问权限。</p>
+                {familyManagementSupported && family.inviteCode && (
+                  <CuteButton size="sm" variant="ghost" className="mt-2" onClick={handleCreateInvite}>再生成一个邀请码</CuteButton>
+                )}
+              </CuteCard>
               )}
-            </div>
-          )}
-        </CuteCard>
-          ) : (
-        <CuteCard className="p-4 mb-6 border border-amber-200/70 bg-amber-50/50 dark:bg-amber-950/20 dark:border-amber-800/40">
-          <p className="text-xs font-semibold text-text-primary">等待宝宝管理员授权</p>
-          <p className="text-[11px] text-text-secondary mt-1 leading-relaxed">
-            你已加入家庭，但还没有宝宝访问权限。请联系对应宝宝的管理员在“宝宝访问权限”中授权后再查看记录。
-          </p>
-        </CuteCard>
-          )}
-        </>
-      )}
 
-      {/* Join another family */}
-      <h3 className="text-sm font-semibold text-text-secondary mb-3 px-1">加入其他家庭</h3>
-      <CuteCard className="p-4 mb-6">
-        <form onSubmit={handleJoin} className="flex gap-2">
-          <CuteInput
-            placeholder="输入其他家庭的 6 位邀请码"
-            value={joinCode}
-            onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
-            className="flex-1"
-          />
-          <CuteButton type="submit" variant="secondary" disabled={joining}>
-            <UserPlus size={16} className="mr-1" />
-            {joining ? "加入中..." : "加入"}
-          </CuteButton>
-        </form>
-      </CuteCard>
+              {currentBabies.length > 1 && (
+                <CuteCard className="p-3.5 mb-5">
+                  <p className="text-xs font-semibold text-text-secondary mb-2">选择当前宝宝</p>
+                  <div className="grid grid-cols-2 gap-2">
+                    {currentBabies.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => handleSelectBaby(item.id)}
+                        disabled={Boolean(switchingBaby)}
+                        className={item.id === selectedBabyId
+                          ? "flex items-center gap-2 rounded-xl border border-primary bg-primary-soft/60 px-2.5 py-2 text-left"
+                          : "flex items-center gap-2 rounded-xl border border-divider px-2.5 py-2 text-left hover:border-primary/50"}
+                      >
+                        {item.avatarUrl ? (
+                          <BabyAvatar src={item.avatarUrl} alt={item.nickname} size={30} />
+                        ) : (
+                          <span className="w-[30px] h-[30px] rounded-full bg-primary-soft flex items-center justify-center"><Baby size={16} className="text-primary" /></span>
+                        )}
+                        <span className="min-w-0">
+                          <span className="block text-xs font-semibold truncate">{item.nickname}</span>
+                          <span className="block text-[10px] text-text-muted truncate">
+                            {families.find((familyItem) => familyItem.id === item.familyId)?.name || "家庭"}
+                          </span>
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </CuteCard>
+              )}
+
+              {(baby || !familyManagementSupported || admin || myRole === "member") && (<>
+              <h3 className="text-sm font-semibold text-text-secondary mb-2 px-1">宝宝档案</h3>
+              <CuteCard
+                className="p-3.5 mb-6 bg-gradient-to-r from-primary-light/70 via-pink-50/50 to-lavender/15 border border-primary/25 cursor-pointer hover:shadow-md transition-all"
+                onClick={() => router.push("/onboarding")}
+              >
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-3">
+                    <div className="relative">
+                      <div className="w-12 h-12 rounded-full bg-primary-soft flex items-center justify-center overflow-hidden shadow-soft">
+                        {baby?.avatarUrl ? (
+                          <BabyAvatar src={baby.avatarUrl} alt={baby.nickname} size={48} />
+                        ) : (
+                          <Baby size={24} className="text-primary" />
+                        )}
+                      </div>
+                      <div className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-primary text-white flex items-center justify-center shadow-xs">
+                        <Camera size={11} />
+                      </div>
+                    </div>
+                    <div>
+                      <p className="text-sm font-bold text-text-primary flex items-center gap-1.5">
+                        {baby?.nickname || "添加宝宝"}
+                        <span className="text-xs font-normal text-text-secondary">
+                          {baby && (baby.gender === "male" ? "👦" : "👧")}
+                        </span>
+                      </p>
+                      <p className="text-xs text-primary font-medium mt-0.5 flex items-center gap-0.5">
+                        {baby ? "点击更换头像与修改宝宝信息" : "在当前家庭创建宝宝档案"}
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronRight size={18} className="text-text-muted" />
+                </div>
+              </CuteCard>
+
+              </>)}
+
+              {/* Member list */}
+              <h3 className="text-sm font-semibold text-text-secondary mb-3 px-1">当前家庭成员（{familyMembers.length}）</h3>
+              <div className="space-y-2.5 mb-6">
+                {familyMembers.map((member) => (
+                  <CuteCard key={member.id} className="p-3.5 flex flex-wrap gap-3 items-center justify-between break-all">
+                    <div className="flex items-center gap-3">
+                      <div className="w-10 h-10 rounded-full bg-primary-soft text-primary font-bold flex items-center justify-center text-sm shadow-soft">
+                        {member.displayName.slice(0, 1)}
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-sm font-bold text-text-primary">
+                            {member.displayName}
+                          </span>
+                          {member.userId === user?.id && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-mint/15 text-mint font-medium">
+                              我
+                            </span>
+                          )}
+                          {member.role === "viewer" && <span className="text-xs text-text-muted">仅查看</span>}
+                          {member.role === "admin" && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-primary/10 text-primary font-medium flex items-center gap-0.5">
+                              <ShieldCheck size={10} /> 家庭管理员
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-xs text-text-muted">
+                          {member.username ? "@" + member.username + " · " : ""}{member.relation ? (relationLabels[member.relation] || member.relation) : "家庭成员"}
+                        </span>
+                      </div>
+                    </div>
+                    {familyManagementSupported && admin && member.userId !== user.id && (
+                      <div className="flex gap-1 ml-auto">
+                        <CuteButton size="sm" variant="secondary" onClick={() => {
+                          const promote = member.role !== "admin";
+                          const action = promote ? "设为家庭管理员" : "改为普通成员";
+                          if (window.confirm(`将「${member.displayName}」${action}？家庭管理员可以管理家庭和成员，宝宝授权需单独设置。`)) {
+                            void run(() => updateFamilyMember(member.userId, promote ? "admin" : "member"), "家庭角色已更新");
+                          }
+                        }}>{member.role === "admin" ? "改为普通成员" : "设为管理员"}</CuteButton>
+                        <CuteButton size="sm" variant="ghost" onClick={() => {
+                          if (window.confirm(`从「${family.name}」移除「${member.displayName}」？对方将失去该家庭下所有宝宝的访问权限。`)) {
+                            void run(() => removeFamilyMember(member.userId), "已移除家庭成员");
+                          }
+                        }}>移除</CuteButton>
+                      </div>
+                    )}
+                  </CuteCard>
+                ))}
+                {familyManagementSupported && !myRole && (
+                  <p className="text-sm text-text-secondary">暂未获取到本人角色，请刷新重试。</p>
+                )}
+              </div>
+
+              {/* Baby-level access control */}
+              {babyMembersSupported && (
+                <>
+                  <h3 className="text-sm font-semibold text-text-secondary mb-3 px-1">宝宝访问权限</h3>
+                  {baby && selectedBabyId ? (
+                <CuteCard className="p-4 mb-6">
+                  <div className="flex items-start justify-between gap-3 mb-3">
+                    <div>
+                      <p className="text-sm font-bold text-text-primary">{baby.nickname} 的授权成员</p>
+                      <p className="text-[11px] text-text-secondary mt-1 leading-relaxed">
+                        加入家庭只建立家庭关系；只有这里列出的成员才能访问这个宝宝的记录。
+                      </p>
+                    </div>
+                    <ShieldCheck size={18} className="text-primary shrink-0 mt-0.5" />
+                  </div>
+
+                  <div className="space-y-2">
+                    {babyMembers.length === 0 ? (
+                      <p className="text-xs text-text-muted py-2">暂时没有可显示的授权成员。</p>
+                    ) : babyMembers.map((member) => {
+                      const familyMember = familyMembers.find((item) => item.userId === member.userId);
+                      const isCurrentUser = member.userId === user?.id;
+                      const roleLabel = member.role === "admin" ? "宝宝管理员" : member.role === "viewer" ? "仅查看" : "可编辑记录";
+                      return (
+                        <div key={`${member.babyId}:${member.userId}`} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-divider px-3 py-2.5">
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-text-primary truncate">
+                              {familyMember?.displayName || member.displayName}
+                              {isCurrentUser && <span className="ml-1.5 text-[10px] text-mint">当前账号</span>}
+                            </p>
+                            <p className="text-[10px] text-text-muted truncate">
+                              {familyMember?.username ? `@${familyMember.username} · ` : ""}{roleLabel}
+                            </p>
+                          </div>
+                          {canManageBaby && !isCurrentUser && member.role !== "admin" && familyMember && familyMember.role !== "viewer" && (
+                            <CuteButton size="sm" variant="secondary" onClick={() => {
+                              if (window.confirm(`将「${member.displayName}」设为「${baby.nickname}」的宝宝管理员？对方将能授权或撤回其他成员的访问权限。`)) {
+                                void handleGrantBabyAccess(member.userId, "admin");
+                              }
+                            }}>设为宝宝管理员</CuteButton>
+                          )}
+                          {canManageBaby && !isCurrentUser && (
+                            <CuteButton
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => { if (window.confirm(`撤回「${member.displayName}」对「${baby.nickname}」的访问权限？`)) void handleRevokeBabyAccess(member.userId); }}
+                              disabled={Boolean(updatingBabyMember)}
+                            >
+                              {updatingBabyMember === member.userId ? "处理中..." : "撤回访问"}
+                            </CuteButton>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {canManageBaby && (
+                    <div className="mt-3 pt-3 border-t border-divider/70 space-y-2">
+                      <p className="text-[11px] font-semibold text-text-secondary">授权当前家庭成员</p>
+                      {familyMembers.filter((member) => !babyMembers.some((item) => item.userId === member.userId)).map((member) => (
+                        <div key={member.userId} className="flex items-center justify-between gap-3 rounded-xl bg-primary-soft/25 px-3 py-2.5">
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-text-primary truncate">{member.displayName}</p>
+                            <p className="text-[10px] text-text-muted truncate">
+                              {member.username ? `@${member.username} · ` : ""}已加入家庭，等待宝宝授权
+                            </p>
+                          </div>
+                          <CuteButton
+                            size="sm"
+                            variant="primary"
+                            onClick={() => handleGrantBabyAccess(member.userId)}
+                            disabled={Boolean(updatingBabyMember)}
+                          >
+                            {updatingBabyMember === member.userId ? "处理中..." : "授权访问"}
+                          </CuteButton>
+                        </div>
+                      ))}
+                      {familyMembers.every((member) => babyMembers.some((item) => item.userId === member.userId)) && (
+                        <p className="text-[11px] text-text-muted">当前家庭成员都已获得此宝宝的访问权限。</p>
+                      )}
+                    </div>
+                  )}
+                </CuteCard>
+                  ) : (
+                <CuteCard className="p-4 mb-6 border border-amber-200/70 bg-amber-50/50 dark:bg-amber-950/20 dark:border-amber-800/40">
+                  <p className="text-xs font-semibold text-text-primary">当前家庭暂无可访问的宝宝</p>
+                  <p className="text-[11px] text-text-secondary mt-1 leading-relaxed">
+                    如果家人已经建档，请联系宝宝管理员授权，无需重复添加。
+                  </p>
+                </CuteCard>
+                  )}
+                </>
+              )}
+
+              {familyManagementSupported && myRole && (
+                <div className="mb-6 flex flex-wrap gap-2 items-center justify-between">
+                  <p className="text-xs text-text-muted">退出前请确保家庭和每个宝宝都有其他管理员。</p>
+                  <CuteButton variant="secondary" onClick={() => {
+                    if (window.confirm(`退出「${family.name}」？你将失去该家庭下所有宝宝的访问权限，重新加入需要新的邀请码。`)) {
+                      void run(leaveFamily, "已退出家庭");
+                    }
+                  }}><LogOut size={15} className="mr-1" />退出家庭</CuteButton>
+                </div>
+              )}
+            </>
+          )}
+        </fieldset>
+      )}
 
       {/* 📖 Feature Tour & Parenting Guide */}
       <h3 className="text-sm font-semibold text-text-secondary mb-3 px-1">功能与育儿指南</h3>

@@ -1,3 +1,7 @@
+import { appendRecipe, createRecipe } from "@/lib/growdesk/food-plan-history";
+import { foodPlanWriteBody, readGrowDeskFoodPlan } from "@/lib/growdesk/food-plan-state";
+import { requireWriteData } from "@/lib/growdesk/record-route-helpers";
+import { saveCloudRecord } from "@/lib/agent/tools/cloud-write";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { Type } from "@earendil-works/pi-ai";
 import { getLocalDateStr, getLocalTimeStr, isValidDateStr } from "@/lib/date";
@@ -38,6 +42,7 @@ export function makeRecordFoodTool(ctx: {
     executionMode: "sequential",
     execute: async (_id, raw) => {
       const params = raw as Params;
+      if (params.date !== undefined && !isValidDateStr(String(params.date))) fail("食谱或记录日期无效");
       const date = typeof params.date === "string" && isValidDateStr(params.date) ? params.date : getLocalDateStr();
       let time = typeof (params as any).time === "string" && TIME_RE.test((params as any).time.trim()) ? (params as any).time.trim() : getLocalTimeStr();
       let rawFoods = (params as any).foods ?? (params as any).food ?? (params as any).foodName ?? (params as any).food_name ?? (params as any).name;
@@ -63,20 +68,7 @@ export function makeRecordFoodTool(ctx: {
           abnormalNotes: typeof (params as any).abnormalNotes === "string" ? (params as any).abnormalNotes : null,
         });
 
-        let newId = `food_${Date.now()}`;
-        if (ctx.accessToken) {
-          try {
-            const res = await growdeskFetch<{ id: string }>(
-              `/api/v1/babies/${ctx.baby.id}/records/food`,
-              {
-                method: "POST",
-                accessToken: ctx.accessToken,
-                body: payload,
-              }
-            );
-            if (res.data?.id) newId = res.data.id;
-          } catch {}
-        }
+        const newId = await saveCloudRecord(ctx, "records/food", payload);
         return ok(`已记录辅食：${foods.join("、")}（${date} ${time}）`, {
           id: newId,
           recordId: newId,
@@ -125,6 +117,7 @@ export function makeRecordFoodPlanTool(ctx: {
     executionMode: "sequential",
     execute: async (_id, raw) => {
       const params = raw as Params;
+      if (params.date !== undefined && !isValidDateStr(String(params.date))) fail("食谱或记录日期无效");
       const date = typeof (params as any).date === "string" && isValidDateStr((params as any).date) ? (params as any).date : getLocalDateStr();
       const name = String((params as any).name || "").trim().slice(0, 100) || "辅食餐点";
       const ingredients = Array.isArray((params as any).ingredients) ? (params as any).ingredients.map((s: unknown) => String(s).slice(0, 50)).slice(0, 10) : [];
@@ -133,18 +126,16 @@ export function makeRecordFoodPlanTool(ctx: {
       const tags = Array.isArray((params as any).tags) ? (params as any).tags.map((s: unknown) => String(s).slice(0, 20)).slice(0, 10) : ["营养辅食"];
 
       if (GROWDESK_CONFIG.enabled) {
-        let planId = `food_plan_${Date.now()}`;
-        if (ctx.accessToken) {
-          try {
-            const planData = { date, name, ingredients, steps, nutrition, tags };
-            const res = await growdeskFetch<{ id: string }>(`/api/v1/babies/${ctx.baby.id}/food-plan`, {
-              method: "PUT",
-              accessToken: ctx.accessToken,
-              body: { planData },
-            });
-            if (res.data?.id) planId = res.data.id;
-          } catch {}
-        }
+        if (!ctx.accessToken) fail("云端会话不可用，食谱未保存");
+        const path = `/api/v1/babies/${ctx.baby.id}/food-plan`;
+        const plan = readGrowDeskFoodPlan(await growdeskFetch(path, { accessToken: ctx.accessToken }), ctx.baby.id);
+        const recipe = createRecipe({ date, name, ingredients, steps, nutrition, tags }, ctx.baby.id);
+        const saved = requireWriteData(await growdeskFetch<{ babyId: string }>(path, {
+          method: "PUT", accessToken: ctx.accessToken,
+          body: foodPlanWriteBody(plan, appendRecipe(plan, recipe)),
+        }), "食谱未确认写入");
+        if (saved.babyId !== ctx.baby.id) fail("未收到当前宝宝的食谱回执");
+        const planId = recipe.id;
         return ok(`已成功保存【${date}】辅食计划食谱「${name}」✨`, { id: planId, date, name });
       }
 

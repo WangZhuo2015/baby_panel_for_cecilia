@@ -225,6 +225,25 @@ function mapBabyMember(member: ApiBabyMember): Record<string, unknown> {
   };
 }
 
+function familyErrorResponse(error: unknown): Response {
+  if (error instanceof BridgeError) {
+    const messages: Record<string, string> = {
+      LAST_FAMILY_ADMIN_PROTECTION: "家庭必须保留一位管理员，请先将其他成员设为家庭管理员。",
+      LAST_BABY_ADMIN_PROTECTION: "宝宝必须保留一位管理员，请先为相关宝宝指定其他管理员。",
+      MEMBER_NOT_FOUND: "该成员已不在家庭中，请刷新成员列表。",
+      FAMILY_NOT_FOUND: "家庭不存在或你已无权访问，请刷新页面。",
+      INVITE_NOT_FOUND: "邀请码无效、已使用或已过期，请联系家庭管理员重新生成。",
+      INVALID_ID: "家庭或成员 ID 格式错误。",
+      FORBIDDEN: "当前账号无权执行此家庭操作。",
+      UNAUTHORIZED: "登录已过期，请重新登录。",
+    };
+    if (Object.hasOwn(messages, error.code)) {
+      return json({ code: error.code, error: messages[error.code] }, error.status);
+    }
+  }
+  return bridgeErrorResponse(error);
+}
+
 export function createIdentityEndpoints(deps: EndpointDependencies) {
   return {
     async me(request: Request): Promise<Response> {
@@ -308,6 +327,61 @@ export function createIdentityEndpoints(deps: EndpointDependencies) {
       }
     },
 
+    async familySettings(request: Request): Promise<Response> {
+      try {
+        const method = request.method;
+        if (method !== "POST" && method !== "PATCH") return json({ error: "Method not allowed" }, 405);
+        const csrf = deps.verifyCsrf(request);
+        if (csrf) return csrf;
+        const session = await deps.resolveSession(request);
+        if (!session) throw new BridgeError(401, "UNAUTHORIZED", "会话无效或已过期");
+        const body = await jsonObject(request);
+        const name = typeof body.name === "string" ? body.name.trim() : "";
+        if (!name || Array.from(name).length > 100) {
+          throw new BridgeError(400, "INVALID_FAMILY_NAME", "家庭名称需要 1 至 100 个字符。");
+        }
+        const path = method === "POST" ? "/api/v1/families" : `/api/v1/families/${pathId(body.familyId)}`;
+        const family = requireData(await deps.fetchApi<ApiFamily>(path, {
+          method, accessToken: session.accessToken, body: { name },
+        }));
+        if (!family || typeof family.id !== "string" || !family.id || typeof family.name !== "string"
+          || (method === "PATCH" && family.id !== body.familyId)) {
+          throw new BridgeError(502, "UPSTREAM_INVALID_RESPONSE", "GrowDesk 家庭响应无效");
+        }
+        return json({ family: { id: family.id, name: family.name } }, method === "POST" ? 201 : 200);
+      } catch (error) {
+        return familyErrorResponse(error);
+      }
+    },
+
+    async familyMemberChange(request: Request): Promise<Response> {
+      try {
+        const method = request.method;
+        if (method !== "PATCH" && method !== "DELETE") return json({ error: "Method not allowed" }, 405);
+        const csrf = deps.verifyCsrf(request);
+        if (csrf) return csrf;
+        const session = await deps.resolveSession(request);
+        if (!session) throw new BridgeError(401, "UNAUTHORIZED", "会话无效或已过期");
+        const body = await jsonObject(request);
+        // The target can be the caller (leave) or another member (remove).
+        // GrowDesk authorizes the acting principal from the session bearer.
+        const path = `/api/v1/families/${pathId(body.familyId)}/members/${pathId(body.userId)}`;
+        if (method === "PATCH" && body.role !== "admin" && body.role !== "member") {
+          throw new BridgeError(400, "INVALID_FAMILY_MEMBER_ROLE", "请选择家庭管理员或普通成员。");
+        }
+        const result = requireData(await deps.fetchApi<{ success?: true; removed?: true }>(path, {
+          method, accessToken: session.accessToken,
+          ...(method === "PATCH" ? { body: { role: body.role } } : {}),
+        }));
+        if ((method === "PATCH" ? result?.success : result?.removed) !== true) {
+          throw new BridgeError(502, "UPSTREAM_INVALID_RESPONSE", "GrowDesk 家庭成员操作响应无效");
+        }
+        return json({ success: true });
+      } catch (error) {
+        return familyErrorResponse(error);
+      }
+    },
+
     async familyPreview(request: Request): Promise<Response> {
       try {
         if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
@@ -335,7 +409,7 @@ export function createIdentityEndpoints(deps: EndpointDependencies) {
           inviterName: preview.inviterName,
         });
       } catch (error) {
-        return bridgeErrorResponse(error);
+        return familyErrorResponse(error);
       }
     },
 
@@ -380,7 +454,7 @@ export function createIdentityEndpoints(deps: EndpointDependencies) {
           role: joined.role,
         });
       } catch (error) {
-        return bridgeErrorResponse(error);
+        return familyErrorResponse(error);
       }
     },
 
@@ -398,7 +472,7 @@ export function createIdentityEndpoints(deps: EndpointDependencies) {
           members: members.map(member => mapMember(member, family.id, extended)),
         });
       } catch (error) {
-        return bridgeErrorResponse(error);
+        return familyErrorResponse(error);
       }
     },
 
@@ -428,7 +502,7 @@ export function createIdentityEndpoints(deps: EndpointDependencies) {
         }
         return json({ familyId: family.id, inviteCode: invite.inviteCode, expiresAt: invite.expiresAt });
       } catch (error) {
-        return bridgeErrorResponse(error);
+        return familyErrorResponse(error);
       }
     },
 

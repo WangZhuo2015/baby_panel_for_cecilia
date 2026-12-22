@@ -1,3 +1,4 @@
+import { denyModelSettings } from "@/lib/llm-access";
 import { NextResponse } from "next/server";
 import { requireAuth } from "@/lib/api-helpers";
 import { getChatGPTPlan, planErrorMessage, ChatGPTPlanError } from "@/lib/chatgpt-plan";
@@ -17,9 +18,12 @@ async function owner(request: Request) {
   }
   if (GROWDESK_CONFIG.enabled) {
     const session = await resolveBffSession(request);
-    return session ? { user: session.user } : { errorResponse: NextResponse.json({ error: "请先登录" }, { status: 401 }) };
+    if (!session) return { errorResponse: NextResponse.json({ error: "请先登录" }, { status: 401 }) };
+    return { user: session.user, errorResponse: denyModelSettings(session.user) };
   }
-  return requireAuth(request);
+  const auth = await requireAuth(request);
+  if (auth.errorResponse) return auth;
+  return { user: auth.user, errorResponse: denyModelSettings(auth.user) };
 }
 function failure(error: unknown) {
   return NextResponse.json({ error: error instanceof ChatGPTPlanError ? error.code : "chatgpt_unavailable", message: planErrorMessage(error) }, { status: 400, headers: { "Cache-Control": "no-store" } });

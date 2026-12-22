@@ -15,7 +15,9 @@ import {
   type GrowDeskMedicalReport,
 } from "@/lib/growdesk/medical-compat";
 import { loadWebBaby } from "@/lib/growdesk/bridge-identity";
-import crypto from "node:crypto";
+import { BridgeError, bridgeErrorResponse, pathId } from "@/lib/growdesk/bridge-protocol";
+import { idempotencyKey, readJsonObject } from "@/lib/growdesk/record-route-helpers";
+import { legacyListQuery } from "@/lib/growdesk/legacy-list-query";
 import { projectLegacyMedicalRecord, wantsExtendedRepresentation } from "@/lib/growdesk/legacy-projections";
 
 export async function GET(request: Request) {
@@ -36,9 +38,9 @@ export async function GET(request: Request) {
         return NextResponse.json({ error: "请提供 babyId" }, { status: 400 });
       }
       const category = searchParams.get("category");
-      const limit = searchParams.get("limit") || "50";
+      const limit = legacyListQuery(searchParams).get("limit");
       const res = await growdeskFetch<Array<GrowDeskMedicalReport>>(
-        `/api/v1/babies/${requestedBabyId}/medical/reports?limit=${limit}`,
+        `/api/v1/babies/${pathId(requestedBabyId)}/medical/reports?limit=${limit}`,
         {
           method: "GET",
           accessToken: bffSession.accessToken,
@@ -50,7 +52,10 @@ export async function GET(request: Request) {
           { status: res.status },
         );
       }
-      const rawList = Array.isArray(res.data) ? res.data : (res.data as any)?.data || [];
+      const rawList = Array.isArray(res.data) ? res.data : (res.data as any)?.data;
+      if (!Array.isArray(rawList) || rawList.some(row => row?.babyId !== requestedBabyId)) {
+        throw new BridgeError(502, "UPSTREAM_SCOPE_MISMATCH", "健康单据与当前宝宝不匹配");
+      }
       const legacyList = rawList.map(fromGrowDeskMedicalRecord);
       const filtered = category && category !== "all"
         ? legacyList.filter((item: any) => item.category === category)
@@ -90,6 +95,7 @@ export async function GET(request: Request) {
 
     return NextResponse.json(formatted);
   } catch (error: any) {
+    if (error instanceof BridgeError) return bridgeErrorResponse(error);
     console.error("GET /api/medical/reports error:", error);
     return NextResponse.json({ error: "获取健康单据失败" }, { status: 500 });
   }
@@ -106,7 +112,7 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "Unauthorized: 会话无效或已过期" }, { status: 401 });
       }
 
-      const body = await request.json().catch(() => ({}));
+      const body = await readJsonObject(request);
       let babyId = body.babyId;
       if (!babyId) {
         const baby = await loadWebBaby(growdeskFetch, bffSession.accessToken);
@@ -117,15 +123,13 @@ export async function POST(request: Request) {
       }
 
       const payload = toGrowDeskMedicalCreatePayload(body);
-      const idempotencyKey =
-        body.clientId || request.headers.get("idempotency-key") || crypto.randomUUID();
 
       const res = await growdeskFetch<GrowDeskMedicalReport>(
-        `/api/v1/babies/${babyId}/medical/reports`,
+        `/api/v1/babies/${pathId(babyId)}/medical/reports`,
         {
           method: "POST",
           accessToken: bffSession.accessToken,
-          idempotencyKey,
+          idempotencyKey: idempotencyKey(body, request),
           body: payload,
         },
       );
@@ -137,6 +141,7 @@ export async function POST(request: Request) {
         );
       }
 
+      if (res.data.babyId !== babyId) throw new BridgeError(502, "UPSTREAM_SCOPE_MISMATCH", "健康单据与当前宝宝不匹配");
       const created = fromGrowDeskMedicalRecord(res.data);
       return NextResponse.json(created, { status: 201 });
     }
@@ -295,6 +300,7 @@ export async function POST(request: Request) {
       { status: 201 }
     );
   } catch (error: any) {
+    if (error instanceof BridgeError) return bridgeErrorResponse(error);
     console.error("POST /api/medical/reports error:", error);
     return NextResponse.json({ error: "保存报告失败，请重试" }, { status: 500 });
   }

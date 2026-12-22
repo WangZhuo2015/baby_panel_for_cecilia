@@ -1,7 +1,9 @@
+import { denyModelSettings } from "@/lib/llm-access";
 import { NextResponse } from "next/server";
 import { requireAuth } from "@/lib/api-helpers";
 import { GROWDESK_CONFIG } from "@/lib/config";
 import {
+  chatEffortPreference,
   getDefaultLlmModelInfo,
   getLlmPreferences,
   getLlmProfileCatalog,
@@ -14,6 +16,10 @@ import { resolveBffSession } from "@/lib/growdesk/session";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+function effortOnly(request: Request) {
+  return new URL(request.url).searchParams.get("scope") === "chat-effort";
+}
 
 type PrincipalResult =
   | { userId: string; accessToken?: string }
@@ -29,11 +35,15 @@ async function principal(request: Request, mutation: boolean): Promise<Principal
     if (!session) {
       return { errorResponse: NextResponse.json({ error: "请先登录", code: "UNAUTHORIZED" }, { status: 401 }) };
     }
+    const denied = denyModelSettings(session.user);
+    if (denied && !effortOnly(request)) return { errorResponse: denied };
     return { userId: session.user.id, accessToken: session.accessToken };
   }
 
   const auth = await requireAuth(request);
   if (auth.errorResponse) return { errorResponse: auth.errorResponse };
+  const denied = denyModelSettings(auth.user);
+  if (denied && !effortOnly(request)) return { errorResponse: denied };
   return { userId: auth.user.id };
 }
 
@@ -55,6 +65,7 @@ export async function GET(request: Request): Promise<Response> {
   try {
     const auth = await principal(request, false);
     if ("errorResponse" in auth) return auth.errorResponse;
+    if (effortOnly(request)) return effortResponse(request, auth);
     const preferences = await getLlmPreferences(auth.userId, auth.accessToken);
     return NextResponse.json(
       {
@@ -101,11 +112,26 @@ export async function PUT(request: Request): Promise<Response> {
       );
     }
 
+    if (effortOnly(request)) return effortResponse(request, auth, body);
     const selection = await saveLlmPreference(auth.userId, body, auth.accessToken);
     return NextResponse.json(
       { data: selection },
       { headers: { "Cache-Control": "no-store" } },
     );
+  } catch (error) {
+    return errorResponse(error);
+  }
+}
+
+async function effortResponse(request: Request, auth: { userId: string; accessToken?: string }, body?: unknown) {
+  const headers = { "Cache-Control": "no-store" };
+  // Prevent a stale tab from updating a different account after a cookie change.
+  if (request.headers.get("x-expected-user") !== auth.userId) {
+    return NextResponse.json({ error: "账号已切换，请刷新页面" }, { status: 409, headers });
+  }
+  try {
+    const data = await chatEffortPreference(auth.userId, auth.accessToken, body);
+    return NextResponse.json({ data }, { headers });
   } catch (error) {
     return errorResponse(error);
   }

@@ -1,4 +1,6 @@
 "use client";
+import { QueuedRecordError } from "@/lib/outbox";
+import { recordScopeKey } from "@/lib/record-scope";
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
@@ -15,6 +17,7 @@ export default function DiaperRecordPage() {
   const fetchDiaperRecords = useBabyStore((s) => s.fetchDiaperRecords);
   const identityReady = useRecordIdentityReady();
 
+  const scope = useBabyStore(recordScopeKey);
   const [saving, setSaving] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -29,6 +32,7 @@ export default function DiaperRecordPage() {
   };
 
   const handleSubmit = async (data: any) => {
+    if (saving || !scope) return;
     setSaving(true);
     try {
       await addDiaperRecord(data);
@@ -36,7 +40,10 @@ export default function DiaperRecordPage() {
       setTimeout(() => router.push("/"), 600);
     } catch (err: any) {
       showToast(err?.message || "保存失败，请稍后重试");
-    } finally {
+      if (err instanceof QueuedRecordError) {
+        router.push("/");
+        return;
+      }
       setSaving(false);
     }
   };
@@ -51,7 +58,7 @@ export default function DiaperRecordPage() {
       />
 
       <div className="mt-3">
-        <DiaperForm
+        <DiaperForm key={scope}
           mode="create"
           onSubmit={handleSubmit}
           saving={saving || !identityReady}

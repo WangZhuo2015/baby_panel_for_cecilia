@@ -54,6 +54,107 @@ const SESSION_PROP = {
   },
 };
 
+const medicationProperties = {
+  medicineName: { type: "string", maxLength: 120, description: "药品包装上的名称和已核实的规格" },
+  doseAmount: { type: "number", exclusiveMinimum: 0, description: "家长提供的单次用量" },
+  doseUnit: { type: "string", maxLength: 20, description: "家长提供的用量单位" },
+  administeredAt: { type: "string", format: "date-time", description: "用药时间（含时区的 ISO 8601）" },
+  weightKg: { type: "number", exclusiveMinimum: 0, description: "仅在家长核实了当次体重时填写" },
+};
+const medicationRequired = ["session", "medicineName", "doseAmount", "doseUnit", "administeredAt"];
+const medicationTools = [
+  {
+    name: "get_medication_catalog",
+    description: "查询常见药品的参考用法、核对提示和来源；以手头产品说明书或处方核对规格。",
+    annotations: { readOnlyHint: true },
+    inputSchema: { type: "object", required: ["session"], properties: SESSION_PROP },
+  },
+  {
+    name: "check_medication_safety",
+    description: "用当前宝宝的记录核对计划或实际用药。向家长展示返回的 warnings 和 limitations。",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: "object",
+      required: medicationRequired,
+      properties: {
+        ...SESSION_PROP,
+        ...medicationProperties,
+        id: { type: "string", description: "核对已记录的用药时填写该记录 ID，避免重复计入" },
+      },
+    },
+  },
+  {
+    name: "get_medication_records",
+    description: "查询当前会话绑定宝宝实际服用的药品记录。",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: "object",
+      required: ["session"],
+      properties: {
+        ...SESSION_PROP,
+        date: { type: "string", format: "date", description: "北京时间日期，与 from、to 二选一" },
+        from: { type: "string", format: "date-time", description: "含时区的服用时间起点" },
+        to: { type: "string", format: "date-time", description: "含时区的服用时间终点，不含该时刻" },
+        limit: { type: "integer", minimum: 1, maximum: 100, description: "最大返回条数，默认 50" },
+      },
+    },
+  },
+  {
+    name: "record_medication",
+    description: "登记家长明确已实际服用的药品、用量、单位和时间。出现风险时，展示 warnings 与 limitations 并向家长再次确认已经服用。",
+    inputSchema: {
+      type: "object",
+      required: medicationRequired,
+      properties: {
+        ...SESSION_PROP,
+        ...medicationProperties,
+        notes: { type: "string", maxLength: 1000, description: "家长提供的备注" },
+        clientId: { type: "string", maxLength: 64, description: "同一次用药记录重试时保持相同的幂等键" },
+        acknowledgeActualAdministration: { type: "boolean", description: "首次提交省略，仅在家长看到警告后再次明确已实际给药时传 true" },
+      },
+    },
+  },
+];
+
+async function callPanelMcp(name, args) {
+  const id = randomUUID();
+  const response = await fetch(new URL("/mcp", BASE_URL), {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${MCP_TOKEN}`,
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }),
+    redirect: "error",
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!response.ok) throw new Error(`Baby Panel MCP 授权或请求失败（HTTP ${response.status}）`);
+  const reply = await response.json();
+  if (reply?.id !== id) throw new Error("Baby Panel MCP 返回了无效响应");
+  if (reply.error) throw new Error(reply.error.message || "Baby Panel MCP 拒绝请求");
+  if (!Array.isArray(reply.result?.content)) throw new Error("Baby Panel MCP 未返回工具结果");
+  return reply.result;
+}
+
+async function callMedicationTool(tool, bound) {
+  if (!bound.userId || !bound.babyId) throw new Error("用药工具需要绑定家长与宝宝的有效 session");
+  if (!MCP_TOKEN) throw new Error("请在 BABY_PANEL_TOKEN 配置与当前 session 对应的 Baby Panel OAuth MCP 访问令牌");
+
+  // get_current_user verifies baby:read. The requested tool verifies its own scope.
+  const identity = await callPanelMcp("get_current_user", {});
+  const principal = identity.isError ? null : JSON.parse(identity.content.find(item => item.type === "text")?.text ?? "null");
+  if (principal?.user?.id !== bound.userId || principal?.activeBaby?.id !== bound.babyId) {
+    throw new Error("OAuth 令牌的家长或宝宝与当前 session 不一致");
+  }
+  const args = Object.fromEntries(
+    Object.keys(tool.inputSchema.properties)
+      .filter(key => key !== "session" && Object.hasOwn(bound.args, key))
+      .map(key => [key, bound.args[key]]),
+  );
+  return callPanelMcp(tool.name, args);
+}
+
 function apiUrl(pathname, babyId, extraQuery = {}) {
   const url = new URL(pathname, BASE_URL);
   if (babyId) url.searchParams.set("babyId", babyId);
@@ -154,6 +255,7 @@ const server = new Server(
 server.setRequestHandler(ListToolsRequestSchema, async () => {
   return {
     tools: [
+      ...medicationTools,
       {
         name: "get_baby_profile",
         description: "获取当前会话绑定宝宝的基本档案。必须传入 session。",
@@ -620,6 +722,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
   try {
     const bound = await bindCall(rawArgs);
+    const medicationTool = medicationTools.find(tool => tool.name === name);
+    if (medicationTool) return await callMedicationTool(medicationTool, bound);
     const args = bound.args;
     const headers = bound.headers;
 

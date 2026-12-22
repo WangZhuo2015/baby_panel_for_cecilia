@@ -10,7 +10,6 @@ import {
   Share2,
   Users,
   ArrowRight,
-  BellRing,
 } from "lucide-react";
 import { CuteButton } from "./CuteButton";
 import { useToast } from "./Toast";
@@ -35,7 +34,6 @@ export function FamilyCreatedShareModal({
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedText, setCopiedText] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
-  const [showNotificationPrompt, setShowNotificationPrompt] = useState(false);
 
   if (!isOpen) return null;
 
@@ -49,14 +47,14 @@ export function FamilyCreatedShareModal({
     if (!url) return;
     navigator.clipboard.writeText(url);
     setCopiedLink(true);
-    showToast("专属加入链接已复制 ✨ 发给家人点击即可加入", "success");
+    showToast("注册链接已复制", "success");
     setTimeout(() => setCopiedLink(false), 2000);
   };
 
   const handleCopyText = () => {
     const url = getInviteUrl();
     if (!url) return;
-    const text = `🍼 快来加入【${babyName || "宝宝"}】的家庭育儿空间！点击专属链接直接加入，全家一起记录喂奶、睡眠与成长健康：\n${url}`;
+    const text = `邀请你加入【${familyName || "我的家庭"}】。已有账号可在家庭管理中输入邀请码 ${inviteCode}，新账号可点击链接注册。\n${url}`;
     navigator.clipboard.writeText(text);
     setCopiedText(true);
     showToast("邀请文案已复制 💌 可直接发送到家庭微信群", "success");
@@ -67,7 +65,7 @@ export function FamilyCreatedShareModal({
     if (!inviteCode) return;
     navigator.clipboard.writeText(inviteCode);
     setCopiedCode(true);
-    showToast("6 位邀请码已复制 📋", "success");
+    showToast("邀请码已复制 📋", "success");
     setTimeout(() => setCopiedCode(false), 2000);
   };
 
@@ -83,15 +81,15 @@ export function FamilyCreatedShareModal({
 
         <div>
           <h3 className="text-base font-bold text-text-primary flex items-center justify-center gap-1.5">
-            家庭育儿空间创建成功！
+            宝宝档案创建成功！
             <Sparkles size={16} className="text-primary" />
           </h3>
           <p className="text-xs text-text-secondary mt-0.5">
-            已为【{babyName || "宝宝"}】建档完毕，快邀请其他家长一起协同
+            已为【{babyName || "宝宝"}】建档。你可以在家庭管理中邀请家人并单独授权。
           </p>
         </div>
 
-        {/* 专属链接与邀请码卡片 */}
+        {inviteCode ? (
         <div className="bg-primary-soft/40 dark:bg-card/80 rounded-2xl p-3 border border-primary/20 text-left space-y-2.5">
           <div className="flex items-center justify-between">
             <span className="text-[11px] text-text-secondary font-medium">家庭专属邀请码</span>
@@ -100,7 +98,7 @@ export function FamilyCreatedShareModal({
               onClick={handleCopyCode}
               className="text-xs font-mono font-bold text-primary flex items-center gap-1 hover:underline cursor-pointer"
             >
-              <span>{inviteCode || "------"}</span>
+              <span>{inviteCode}</span>
               {copiedCode ? <Check size={12} /> : <Copy size={12} />}
             </button>
           </div>
@@ -128,6 +126,12 @@ export function FamilyCreatedShareModal({
 
           </div>
         </div>
+
+        ) : (
+          <a className="block rounded-2xl bg-primary-soft px-3 py-3 text-sm font-medium text-primary" href="/family">
+            前往家庭管理
+          </a>
+        )}
 
         {/* 推荐开启通知组件 */}
         <NotificationPromptCard />

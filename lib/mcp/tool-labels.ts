@@ -152,6 +152,26 @@ export const MCP_TOOL_METAS: Record<string, ToolMeta> = {
     category: "write",
     description: "录入儿保体检记录、血常规/微量元素等化验指标",
   },
+  get_medication_records: {
+    label: "查询用药记录",
+    category: "read",
+    description: "查询宝宝的药品名称、单次用量、单位和服用时间",
+  },
+  get_medication_catalog: {
+    label: "查询药品用法参考",
+    category: "read",
+    description: "查询常见药品的参考用法、核对提示及来源",
+  },
+  check_medication_safety: {
+    label: "核对用药风险",
+    category: "read",
+    description: "按当前宝宝的用药记录核对指定一次用药，返回风险提示及资料限制",
+  },
+  record_medication: {
+    label: "记录用药",
+    category: "write",
+    description: "录入宝宝一次已确认的实际用药",
+  },
 
   // 疫苗接种
   get_vaccine_records: {

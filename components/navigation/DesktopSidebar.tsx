@@ -48,7 +48,7 @@ const mainNavItems = [
   { path: "/development", label: "发育里程碑", icon: Star },
   { path: "/books", label: "早教与绘本", icon: BookOpen },
   { path: "/weather", label: "天气与穿衣建议", icon: CloudSun },
-  { path: "/family", label: "家庭成员共享", icon: Users },
+  { path: "/family", label: "家庭管理", icon: Users },
 ];
 
 const quickShortcuts: { type: RecordDrawerType; label: string; icon: any; color: string }[] = [
@@ -61,6 +61,7 @@ const quickShortcuts: { type: RecordDrawerType; label: string; icon: any; color:
 
 export function DesktopSidebar() {
   const pathname = usePathname();
+  const showSettings = useBabyStore((state) => !state.authLoading && Boolean(state.user));
   const router = useRouter();
   const baby = useBabyStore((s) => s.baby);
   const age = baby ? calculateAge(baby.birthDate) : { label: "0月0天" };
@@ -70,6 +71,7 @@ export function DesktopSidebar() {
 
   const isActive = (path: string) => {
     if (path === "/") return pathname === "/" || pathname === "/today";
+    if (path === "/health/vaccines") return pathname.startsWith("/health/");
     return pathname.startsWith(path);
   };
 
@@ -134,7 +136,7 @@ export function DesktopSidebar() {
 
       {/* 3. Main Navigation List */}
       <nav aria-label="主导航" className="flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-1">
-        {mainNavItems.map((item) => {
+        {mainNavItems.filter(item => item.path !== "/settings" || showSettings).map((item) => {
           const Icon = item.icon;
           const active = isActive(item.path);
           return (

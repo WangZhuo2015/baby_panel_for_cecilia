@@ -13,8 +13,9 @@ import {
   type GrowDeskGrowthRecord,
 } from "@/lib/growdesk/growth-compat";
 import { loadWebBaby } from "@/lib/growdesk/bridge-identity";
-import { BridgeError, bridgeErrorResponse, wireVersion } from "@/lib/growdesk/bridge-protocol";
-import crypto from "node:crypto";
+import { BridgeError, bridgeErrorResponse, pathId, wireVersion } from "@/lib/growdesk/bridge-protocol";
+import { idempotencyKey, readJsonObject } from "@/lib/growdesk/record-route-helpers";
+import { legacyListQuery } from "@/lib/growdesk/legacy-list-query";
 import { projectLegacyGrowthRecord, wantsExtendedRepresentation } from "@/lib/growdesk/legacy-projections";
 
 export async function GET(request: Request) {
@@ -34,9 +35,9 @@ export async function GET(request: Request) {
       if (!babyId) {
         return NextResponse.json({ error: "请提供 babyId" }, { status: 400 });
       }
-      const limit = searchParams.get("limit") || "50";
+      const limit = legacyListQuery(searchParams).get("limit");
       const res = await growdeskFetch<Array<GrowDeskGrowthRecord>>(
-        `/api/v1/babies/${babyId}/growth-measurements?limit=${limit}`,
+        `/api/v1/babies/${pathId(babyId)}/growth-measurements?limit=${limit}`,
         {
           method: "GET",
           accessToken: bffSession.accessToken,
@@ -48,7 +49,10 @@ export async function GET(request: Request) {
           { status: res.status },
         );
       }
-      const rawList = Array.isArray(res.data) ? res.data : (res.data as any)?.data || [];
+      const rawList = Array.isArray(res.data) ? res.data : (res.data as any)?.data;
+      if (!Array.isArray(rawList) || rawList.some(row => row?.babyId !== babyId)) {
+        throw new BridgeError(502, "UPSTREAM_SCOPE_MISMATCH", "生长记录与当前宝宝不匹配");
+      }
       const baby = await loadWebBaby(growdeskFetch, bffSession.accessToken, babyId);
       const mapped = rawList.map((record: GrowDeskGrowthRecord) => fromGrowDeskGrowthRecord(record, baby?.birthDate));
       return NextResponse.json(extended ? mapped : mapped.map(projectLegacyGrowthRecord));
@@ -81,22 +85,17 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "Unauthorized: 会话无效或已过期" }, { status: 401 });
       }
 
-      const body = await request.json().catch(() => ({} as any));
-      const babyId = body.babyId;
-      if (!babyId) {
-        return NextResponse.json({ error: "请提供 babyId" }, { status: 400 });
-      }
+      const body = await readJsonObject(request);
+      const babyId = pathId(body.babyId);
 
       const payload = toGrowDeskGrowthCreatePayload(body);
-      const idempotencyKey =
-        body.clientId || request.headers.get("idempotency-key") || crypto.randomUUID();
 
       const res = await growdeskFetch<GrowDeskGrowthRecord>(
         `/api/v1/babies/${babyId}/growth-measurements`,
         {
           method: "POST",
           accessToken: bffSession.accessToken,
-          idempotencyKey,
+          idempotencyKey: idempotencyKey(body, request),
           body: payload,
         },
       );
@@ -108,6 +107,7 @@ export async function POST(request: Request) {
         );
       }
 
+      if (res.data.babyId !== babyId) throw new BridgeError(502, "UPSTREAM_SCOPE_MISMATCH", "生长记录与当前宝宝不匹配");
       return NextResponse.json(fromGrowDeskGrowthRecord(res.data), { status: 201 });
     }
 
@@ -168,10 +168,10 @@ export async function DELETE(request: Request) {
         return NextResponse.json({ error: "请提供 babyId" }, { status: 400 });
       }
 
-      const baseVersion = wireVersion(rawVersion || "1");
+      const baseVersion = wireVersion(rawVersion ?? "1");
 
       const res = await growdeskFetch(
-        `/api/v1/babies/${babyId}/growth-measurements/${id}?baseVersion=${baseVersion}`,
+        `/api/v1/babies/${pathId(babyId)}/growth-measurements/${pathId(id)}?baseVersion=${baseVersion}`,
         {
           method: "DELETE",
           accessToken: bffSession.accessToken,
@@ -225,7 +225,7 @@ async function handleUpdate(request: Request) {
         return NextResponse.json({ error: "Unauthorized: 会话无效或已过期" }, { status: 401 });
       }
 
-      const body = await request.json().catch(() => ({} as any));
+      const body = await readJsonObject(request);
       const { searchParams } = new URL(request.url);
       const id = body.id || searchParams.get("id");
       let babyId = body.babyId || searchParams.get("babyId");
@@ -242,7 +242,7 @@ async function handleUpdate(request: Request) {
 
       const payload = toGrowDeskGrowthUpdatePayload(body);
       const res = await growdeskFetch<GrowDeskGrowthRecord>(
-        `/api/v1/babies/${babyId}/growth-measurements/${id}`,
+        `/api/v1/babies/${pathId(babyId)}/growth-measurements/${pathId(id)}`,
         {
           method: "PATCH",
           accessToken: bffSession.accessToken,
@@ -257,6 +257,7 @@ async function handleUpdate(request: Request) {
         );
       }
 
+      if (res.data.babyId !== babyId || res.data.id !== id) throw new BridgeError(502, "UPSTREAM_SCOPE_MISMATCH", "生长记录与当前宝宝不匹配");
       return NextResponse.json(fromGrowDeskGrowthRecord(res.data));
     }
 

@@ -103,7 +103,8 @@ function parseLimit(raw: unknown, fallback = 50): number {
 }
 
 function normalizeTimestamp(raw?: string): string {
-  if (!raw) return new Date().toISOString();
+  if (raw === undefined) return new Date().toISOString();
+  if (typeof raw !== "string") throw new ValidationError("记录时间无效");
   const trimmed = raw.trim();
   const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
   if (TIME_RE.test(trimmed)) {
@@ -122,7 +123,7 @@ function normalizeTimestamp(raw?: string): string {
 export function assertIsoTimestamp(raw: unknown, field = "timestamp"): string {
   const s = typeof raw === "string" ? raw.trim() : "";
   const m = ISO_TS_RE.exec(s);
-  if (!m) {
+  if (!m || !isValidDateStr(s.slice(0, 10))) {
     throw new ValidationError(`${field} 必须为 ISO 8601 时间（如 2026-09-04T08:30:00+08:00）`);
   }
   const ms = Date.parse(s);
@@ -137,7 +138,7 @@ function guardFutureAndBirth(baby: any, timestamp: string) {
   if (new Date(timestamp).getTime() > Date.now() + 24 * 60 * 60 * 1000) {
     throw new ValidationError("记录时间不能是未来");
   }
-  if (baby?.birthDate && timestamp.slice(0, 10) < baby.birthDate) {
+  if (baby?.birthDate && getLocalDateStr(new Date(timestamp)) < baby.birthDate.slice(0, 10)) {
     throw new ValidationError("记录时间不能早于宝宝出生日期");
   }
 }
@@ -273,7 +274,8 @@ export async function createSleep(ctx: RecordContext, input: CreateSleepInput) {
   const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
   let start = input.startTime?.trim() || "";
   let end = input.endTime?.trim() || "";
-  const date = input.date && isValidDateStr(input.date) ? input.date : getLocalDateStr();
+  if (input.date !== undefined && !isValidDateStr(input.date)) throw new ValidationError("入睡日期无效");
+  const date = input.date ?? addDays(getLocalDateStr(), end < start ? -1 : 0);
   if (!TIME_RE.test(start) || !TIME_RE.test(end)) {
     // If HH:MM invalid, try ISO path for agent compatibility
     const tryIso = (s: string) => {
@@ -308,17 +310,7 @@ export async function createSleep(ctx: RecordContext, input: CreateSleepInput) {
       if (clientId) return prisma.sleepRecord.upsert({ where: { babyId_clientId: { babyId: ctx.babyId, clientId } }, create: { ...data, clientId }, update: {} });
       return prisma.sleepRecord.create({ data });
     }
-    // 给了值但既不是 HH:MM 也不是合法 ISO：直接 400，不再静默回退成"1小时前"（防脏数据）
-    if ((start && !startIsoTry) || (end && !endIsoTry)) {
-      throw new ValidationError("startTime/endTime 必须为 HH:MM 或 ISO 8601 时间");
-    }
-    // Fallback to duration-based (used by tools)
-    const duration = 60;
-    const now = new Date();
-    const startD = new Date(now.getTime() - duration * 60 * 1000);
-    const pad = (n: number) => String(n).padStart(2, "0");
-    start = `${pad(startD.getHours())}:${pad(startD.getMinutes())}`;
-    end = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+    throw new ValidationError("startTime/endTime 必须为 HH:MM 或 ISO 8601 时间");
   }
   const hhmmToIso = (t: string, d: string) => new Date(`${d}T${t}:00+08:00`).toISOString();
   let startIso = hhmmToIso(start, date);
@@ -453,7 +445,7 @@ export async function createGrowth(ctx: RecordContext, input: CreateGrowthInput)
   if (!input.date || typeof input.date !== "string" || !isValidDateStr(input.date.trim())) throw new ValidationError("date 必填且必须为有效的 YYYY-MM-DD 日期");
   const today = getLocalDateStr();
   const dateVal = input.date.trim();
-  if (dateVal > addDays(today, 1)) throw new ValidationError("测量日期不能是未来");
+  if (dateVal > today) throw new ValidationError("测量日期不能是未来");
   if (ctx.baby?.birthDate && dateVal < ctx.baby.birthDate) throw new ValidationError("测量日期不能早于宝宝出生日期");
   const parseNum = (raw: unknown, min: number, max: number, label: string): number | null => {
     if (raw === undefined || raw === null || raw === "") return null;
@@ -637,7 +629,7 @@ export async function getTimeline(ctx: RecordContext, date?: string) {
       recorderOf = (id) => (id && map.get(id)) || null;
     } catch {}
   }
-  const [feedingRecords, sleepRecords, diaperRecords, foodLogs, supplementRecords] = await Promise.all([
+  const [feedingRecords, sleepRecords, diaperRecords, foodLogs, supplementRecords, medicationRecords] = await Promise.all([
     prisma.feedingRecord.findMany({
       where: { babyId: ctx.babyId, timestamp: { gte: start, lt: end } },
       orderBy: { timestamp: "desc" },
@@ -647,6 +639,11 @@ export async function getTimeline(ctx: RecordContext, date?: string) {
     prisma.diaperRecord.findMany({ where: { babyId: ctx.babyId, timestamp: { gte: start, lt: end } }, orderBy: { timestamp: "desc" } }),
     prisma.foodLogRecord.findMany({ where: { babyId: ctx.babyId, date: targetDate }, orderBy: { time: "desc" } }),
     prisma.supplementRecord.findMany({ where: { babyId: ctx.babyId, date: targetDate }, include: { product: true }, orderBy: { time: "desc" } }),
+    prisma.medicationRecord.findMany({
+      where: { babyId: ctx.babyId, deletedAt: null, administeredAt: { gte: new Date(start), lt: new Date(end) } },
+      orderBy: [{ administeredAt: "desc" }, { id: "desc" }],
+      select: { id: true, medicineName: true, doseAmount: true, doseUnit: true, administeredAt: true },
+    }),
   ]);
   const typeLabels: Record<string, string> = {
     breast: "母乳亲喂", formula: "配方奶", bottle_breast: "瓶喂母乳", mixed: "混合喂养", solid: "辅食餐点",
@@ -830,6 +827,17 @@ export async function getTimeline(ctx: RecordContext, date?: string) {
         source: r.source,
         sourceAgent: r.sourceAgent,
       },
+    });
+  }
+  for (const record of medicationRecords) {
+    timeline.push({
+      id: record.id,
+      time: getLocalTimeStr(record.administeredAt),
+      sortMs: record.administeredAt.getTime(),
+      type: "medication" as const,
+      title: "用药记录",
+      detail: `${record.medicineName} ${record.doseAmount} ${record.doseUnit}`,
+      icon: "💊",
     });
   }
   timeline.sort((a: any, b: any) => (b.sortMs ?? 0) - (a.sortMs ?? 0));

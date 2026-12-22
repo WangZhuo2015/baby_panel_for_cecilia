@@ -1,3 +1,5 @@
+import { testModelAccess, testModelOwner } from "../helpers/model-access";
+import * as modelAccess from "../../lib/llm-access";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -33,7 +35,7 @@ function loadRoute(mocks: Record<string, unknown>) {
   };
 }
 
-function preferencesRoute(options: { authenticated?: boolean } = {}) {
+function preferencesRoute(options: { authenticated?: boolean; username?: string } = {}) {
   const calls: unknown[][] = [];
   const selection = {
     feature: "chat",
@@ -42,6 +44,7 @@ function preferencesRoute(options: { authenticated?: boolean } = {}) {
     modelId: "test-model",
   };
   const route = loadRoute({
+    "@/lib/llm-access": testModelAccess,
     "next/server": { NextResponse: { json: (body: unknown, init?: ResponseInit) => Response.json(body, init) } },
     "@/lib/api-helpers": {
       requireAuth: async () => {
@@ -81,7 +84,7 @@ function preferencesRoute(options: { authenticated?: boolean } = {}) {
         calls.push(["bff"]);
         return options.authenticated === false
           ? null
-          : { user: { id: "test_shared_user" }, accessToken: "test_access_token" };
+          : { user: { id: "test_shared_user", username: options.username ?? testModelOwner }, accessToken: "test_access_token" };
       },
     },
   });
@@ -128,4 +131,37 @@ test("missing shared session fails closed without legacy auth fallback", async (
   const response = await route.GET(new Request("https://test.invalid/api/ai/preferences"));
   assert.equal(response.status, 401);
   assert.deepEqual(calls, [["bff"]]);
+});
+
+test("model visibility requires the exact account name", () => {
+  assert.equal(modelAccess.canManageModelSettings("wangzhuo"), true);
+  for (const name of ["WangZhuo", "wangzhuo ", "test_wangzhuo", "", undefined, null]) {
+    assert.equal(modelAccess.canManageModelSettings(name), false);
+  }
+});
+
+test("non-admin preferences requests cannot load profiles or save, even with forged identity fields", async () => {
+  const { route, calls } = preferencesRoute({ username: "test_other" });
+  const url = "https://test.invalid/api/ai/preferences?username=" + testModelOwner;
+  const headers = { "x-username": testModelOwner, "content-type": "application/json" };
+  const read = await route.GET(new Request(url, { headers }));
+  assert.equal(read.status, 403);
+  assert.equal(read.headers.get("cache-control"), "no-store");
+  const write = await route.PUT(new Request(url, {
+    method: "PUT", headers,
+    body: JSON.stringify({ username: testModelOwner, feature: "chat", modelId: "test_model" }),
+  }));
+  assert.equal(write.status, 403);
+  assert.deepEqual(calls, [["bff"], ["csrf"], ["bff"]]);
+});
+
+test("chat effort scope rejects stale account after a session switch", async () => {
+  const { route, calls } = preferencesRoute({ username: "test_other" });
+  const url = "https://test.invalid/api/ai/preferences?scope=chat-effort";
+  const headers = { "x-expected-user": "test_previous_user", "content-type": "application/json" };
+  assert.equal((await route.GET(new Request(url, { headers }))).status, 409);
+  assert.equal((await route.PUT(new Request(url, {
+    method: "PUT", headers, body: JSON.stringify({ reasoningEffort: "max" }),
+  }))).status, 409);
+  assert.deepEqual(calls, [["bff"], ["csrf"], ["bff"]]);
 });

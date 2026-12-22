@@ -28,7 +28,7 @@ const browserEntry = `
           <ChatGPTPlanControls
             presentation="compact"
             disabled={false}
-            onReadinessChange={value => { window.__testReadinessCalls = (window.__testReadinessCalls || 0) + 1; setReadiness(value); }}
+            onReadinessChange={value => { window.__testChatReady = value.ready; window.__testReadinessCalls = (window.__testReadinessCalls || 0) + 1; setReadiness(value); }}
             onClose={() => { sessionStorage.setItem('test-quick-ai-closed', 'true'); setIsOpen(false); }}
           />
         </div>
@@ -65,23 +65,28 @@ await build({
           resolveDir: projectRoot,
           contents: `
             import { useSyncExternalStore } from 'react';
+            import { selectSettingsUsername } from '@/components/ui/modelSettingsAccess';
             const listeners = new Set();
             let state;
             function notify(next) { const previous = state; state = next; for (const listener of listeners) listener(state, previous); }
             async function fetchUser() {
               window.__testAuthFetchCount = (window.__testAuthFetchCount || 0) + 1;
-              notify({ ...state, user: { id: 'test_user_settings' }, authLoading: false });
+              notify({ ...state, user: { id: 'test_user_settings', username: 'test_regular', displayName: 'wangzhuo' }, authLoading: false });
               return state.user;
             }
             const refreshAll = () => Promise.resolve();
             state = { user: null, authLoading: true, baby: null, fetchUser, refreshAll };
             function useBabyStore(selector) {
-              return useSyncExternalStore(listener => { listeners.add(listener); return () => listeners.delete(listener); }, () => selector(state), () => selector(state));
+              // Feed a literal to the pure username comparison. No real account or credentials are used.
+              const value = () => selector === selectSettingsUsername && state.user && !location.search
+                ? 'wangzhuo'
+                : selector(state);
+              return useSyncExternalStore(listener => { listeners.add(listener); return () => listeners.delete(listener); }, value, value);
             }
             useBabyStore.getState = () => state;
             useBabyStore.subscribe = listener => { listeners.add(listener); return () => listeners.delete(listener); };
             useBabyStore.setState = next => notify({ ...state, ...next });
-            useBabyStore.setUser = id => notify({ ...state, user: id ? { id } : null, authLoading: false });
+            useBabyStore.setUser = id => notify({ ...state, user: id ? { id, username: "test_regular" } : null, authLoading: false });
             window.__testSetUser = useBabyStore.setUser;
             export { useBabyStore };
           `,
@@ -184,18 +189,34 @@ test('direct settings entry restores identity and shows every AI feature without
     assert.equal(await row.getByRole('button', { name: '保存', exact: true }).isVisible(), true);
   }
   assert.equal(await page.locator('#ai-models').getAttribute('id'), 'ai-models');
-  assert.equal(await page.getByRole('link', { name: '家庭 Passport' }).getAttribute('href'), '/family/passport');
 
   const getsBeforeLogout = preferencesGets;
   await page.evaluate(() => window.__testSetUser(null));
   await page.getByRole('link', { name: '登录', exact: true }).waitFor();
-  await page.waitForFunction(() => document.querySelector('[aria-label="聊天模型来源"]')?.disabled === true);
-  for (const feature of ['每日日报', '育儿建议', '记录解析', '营养识别', '生长记录 OCR', '医疗单据 OCR', '语音记录整理']) {
-    assert.equal(await page.getByLabel(`${feature} API 配置`, { exact: true }).isDisabled(), true, `${feature} is not editable when logged out`);
-  }
+  assert.equal(await page.locator('#ai-models').count(), 0);
   assert.equal(preferencesGets, getsBeforeLogout, 'anonymous settings do not issue another preference fetch');
   assert.deepEqual(pageErrors, []);
   await context.close();
+});
+
+test('ordinary accounts get no model controls or configuration requests, while chat remains ready', async () => {
+  const page = await browser.newPage();
+  const requests = [];
+  page.on('request', request => { if (request.url().includes('/api/')) requests.push(request.url()); });
+  await configurePage(page);
+  try {
+    await page.goto(origin + '/settings?regular=1#ai-models');
+    await page.waitForFunction(() => window.__testAuthFetchCount === 1);
+    await page.locator('a[href="/family"]').waitFor();
+    assert.equal(await page.locator('#ai-models, select').count(), 0);
+    assert.ok(await page.locator('a[href="/notifications"]').isVisible());
+    await page.goto(origin + '/compact?regular=1');
+    await page.waitForFunction(() => window.__testChatReady === true);
+    assert.equal(await page.locator('a, select, [aria-label="当前聊天模型"]').count(), 0);
+    assert.deepEqual(requests, []);
+  } finally {
+    await page.close();
+  }
 });
 
 test('QuickAiModal uses compact controls with its close callback', () => {

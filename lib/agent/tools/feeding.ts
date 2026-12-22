@@ -1,14 +1,14 @@
+import { saveCloudRecord } from "@/lib/agent/tools/cloud-write";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { Type } from "@earendil-works/pi-ai";
-import { getLocalDateStr } from "@/lib/date";
+import { toolTimestamp } from "@/lib/records/tool-input";
 import { prisma } from "@/lib/prisma";
 import * as records from "@/lib/records/service";
 import type { Baby } from "@/generated/prisma/client";
 import { GROWDESK_CONFIG } from "@/lib/config";
-import { growdeskFetch } from "@/lib/growdesk/client";
 import { toGrowDeskFeedingCreatePayload } from "@/lib/growdesk/feeding-compat";
 import { resolveFormulaProductId } from "@/lib/mcp/server";
-import { TIME_RE, hhmmToIso, optionalNumber, ok, fail, type Params } from "./helpers";
+import { optionalNumber, ok, fail, type Params } from "./helpers";
 
 export function makeRecordFeedingTool(ctx: {
   userId: string;
@@ -23,7 +23,7 @@ export function makeRecordFeedingTool(ctx: {
     parameters: Type.Object({
       type: Type.Optional(Type.String({ description: "breast, formula, bottle_breast, mixed" })),
       amountMl: Type.Optional(Type.Number({ description: "奶量毫升" })),
-      durationMinutes: Type.Optional(Type.Number({ description: "喂养时长分钟" })),
+      durationMinutes: Type.Optional(Type.Number({ description: "亲喂总分钟，需同时提供对应的左右侧时间，未知时请先追问" })),
       leftMinutes: Type.Optional(Type.Number({ description: "左侧亲喂分钟" })),
       rightMinutes: Type.Optional(Type.Number({ description: "右侧亲喂分钟" })),
       formulaName: Type.Optional(Type.String({ description: "配方奶粉名称或品牌，如'爱他美'、'飞鹤'" })),
@@ -35,26 +35,18 @@ export function makeRecordFeedingTool(ctx: {
     execute: async (_id, raw) => {
       const params = raw as Params;
       const amountMl = optionalNumber(params.amountMl ?? (params as any).amount_ml ?? (params as any).amount ?? (params as any).ml, 0, 3000, "amountMl");
-      let leftMinutes = optionalNumber(params.leftMinutes ?? (params as any).left_minutes, 0, 180, "leftMinutes");
+      const leftMinutes = optionalNumber(params.leftMinutes ?? (params as any).left_minutes, 0, 180, "leftMinutes");
       const rightMinutes = optionalNumber(params.rightMinutes ?? (params as any).right_minutes, 0, 180, "rightMinutes");
-      if (leftMinutes == null && (typeof params.durationMinutes === "number" || typeof (params as any).duration_minutes === "number")) {
-        leftMinutes = optionalNumber((params as any).durationMinutes ?? (params as any).duration_minutes, 0, 180, "durationMinutes");
+      const total = optionalNumber(params.durationMinutes ?? params.duration_minutes, 0, 360, "durationMinutes");
+      if (total != null && (total <= 0 || total !== (leftMinutes ?? 0) + (rightMinutes ?? 0))) {
+        fail("亲喂总时长与左右侧不匹配，请先核对各侧分钟数");
       }
 
-      if (amountMl == null && leftMinutes == null && rightMinutes == null && !params.notes) {
+      if (amountMl == null && leftMinutes == null && rightMinutes == null) {
         fail("喂养记录缺少关键数据（奶量 ml 或亲喂时长分钟），请先向家长追问确认具体数值后再记录");
       }
-      let recordTimestamp: string | undefined;
       const rawTime = (params.timestamp ?? (params as any).time ?? (params as any).startTime ?? (params as any).start_time) as unknown;
-      if (typeof rawTime === "string" && rawTime.trim()) {
-        const trimmed = rawTime.trim();
-        if (TIME_RE.test(trimmed)) {
-          recordTimestamp = hhmmToIso(trimmed, getLocalDateStr());
-        } else {
-          const parsed = new Date(trimmed);
-          if (!Number.isNaN(parsed.getTime())) recordTimestamp = parsed.toISOString();
-        }
-      }
+      const recordTimestamp = toolTimestamp(rawTime);
       let typeStr = String((params.type ?? "formula") as string).toLowerCase();
       if (typeStr === "bottle" || typeStr === "milk" || typeStr === "formula_milk") typeStr = "formula";
       if (typeStr === "breast_milk" || typeStr === "bottle_breast_milk") typeStr = "bottle_breast";
@@ -86,21 +78,7 @@ export function makeRecordFeedingTool(ctx: {
           formulaProductId: matchedFormulaId,
         });
 
-        let newId = `feeding_${Date.now()}`;
-        if (ctx.accessToken) {
-          try {
-            const res = await growdeskFetch<{ id: string }>(
-              `/api/v1/babies/${ctx.baby.id}/records/feeding`,
-              {
-                method: "POST",
-                accessToken: ctx.accessToken,
-                body: payload,
-              }
-            );
-            if (res.data?.id) newId = res.data.id;
-          } catch {}
-        }
-
+        const newId = await saveCloudRecord(ctx, "records/feeding", payload);
         return ok(`已记录喂养：${typeStr}${amountMl != null ? ` ${amountMl}ml` : ""}`, {
           id: newId,
           recordId: newId,

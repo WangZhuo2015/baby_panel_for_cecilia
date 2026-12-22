@@ -229,3 +229,25 @@ export async function fetchLegacyRecordList<T extends DatedRecord>(
   }
   throw new BridgeError(503, "HISTORY_SCAN_LIMIT", "记录量超出兼容接口上限，未返回截断数据");
 }
+
+// Only count the union of completed sleep intervals inside this family day.
+export function sleepMinutesInDay(records: DatedRecord[], bounds: { start: Date; end: Date }) {
+  const intervals = records.filter(row => row.startedAt && row.endedAt)
+    .map(row => ({
+      start: Math.max(bounds.start.getTime(), Date.parse(row.startedAt!)),
+      end: Math.min(bounds.end.getTime(), Date.parse(row.endedAt!)),
+    }))
+    .filter(row => row.end > row.start)
+    .sort((a, b) => a.start - b.start);
+  let total = 0;
+  let start = 0;
+  let end = 0;
+  for (const interval of intervals) {
+    if (interval.start > end) {
+      total += Math.round((end - start) / 60000);
+      start = interval.start;
+    }
+    end = Math.max(end, interval.end);
+  }
+  return total + Math.round((end - start) / 60000);
+}

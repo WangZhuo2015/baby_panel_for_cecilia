@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { type BridgeFetch, type BridgeResult } from "../../lib/growdesk/bridge-protocol";
 import { fetchLegacyRecordList } from "../../lib/growdesk/record-list";
 import { fromGrowDeskTimelineResponse } from "../../lib/growdesk/timeline-compat";
+import { fetchNativeTimelineDetailMaps } from "../../lib/growdesk/native-timeline-details";
 
 const babyId = "test_baby_timeline_overnight";
 const familyId = "test_family_timeline_overnight";
@@ -196,4 +197,24 @@ test("timeline preserves legacy category ordering at equal times and bottle amou
   });
   assert.deepEqual(result.map(item => item.type), ["feeding", "diaper", "supplement"]);
   assert.equal(result[0]?.detail, "30ml · test_note");
+});
+
+test("native medication timeline rows use the administered amount and time without requesting editor details", async () => {
+  const entries = [{
+    id: "test_timeline_medication",
+    babyId,
+    entityType: "medication" as const,
+    entityId: "test_medication",
+    occurredAt: "2026-09-18T16:01:00.000Z",
+    summary: "test_medicine 2.5 mL",
+    version: "1",
+  }];
+  const details = await fetchNativeTimelineDetailMaps(async path => {
+    assert.fail(`Unexpected test detail request for ${path}`);
+  }, "test_token", babyId, familyId, entries);
+  const [item] = fromGrowDeskTimelineResponse(entries, details);
+  assert.equal(item?.type, "medication");
+  assert.equal(item?.title, "用药记录");
+  assert.equal(item?.detail, "test_medicine 2.5 mL");
+  assert.equal(item?.time, "00:01");
 });

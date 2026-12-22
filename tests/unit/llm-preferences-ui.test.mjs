@@ -78,14 +78,16 @@ await build({
         resolveDir: projectRoot,
         contents: `
           import { useSyncExternalStore } from 'react';
+          import { selectSettingsUsername } from '@/components/ui/modelSettingsAccess';
           let state = { user: { id: 'test_user_alpha' }, authLoading: false };
           const reactListeners = new Set();
           const stateListeners = new Set();
           function useBabyStore(selector) {
+            const value = () => selector === selectSettingsUsername && state.user ? 'wangzhuo' : selector(state);
             return useSyncExternalStore(
               listener => { reactListeners.add(listener); return () => reactListeners.delete(listener); },
-              () => selector(state),
-              () => selector(state)
+              value,
+              value
             );
           }
           useBabyStore.getState = () => state;
@@ -151,7 +153,7 @@ test('real UI keeps model choices available, persists the latest choice, restore
     let chatStatusCompleted = false;
     const chatStatusGate = deferred();
     let chatModelsHeld = false;
-    let alphaCatalogRefreshHeld = false;
+    const heldAlphaProfiles = [];
     let betaCatalogRefreshHeld = false;
     let alphaCatalogRefreshCompleted = 0;
     const chatModelGate = deferred();
@@ -212,7 +214,7 @@ test('real UI keeps model choices available, persists the latest choice, restore
           await chatModelGate.promise;
         } else if (holdChatModels) {
           if (modelOwner === 'test_user_beta') { betaCatalogRefreshHeld = true; await betaCatalogRefreshGate.promise; }
-          else { alphaCatalogRefreshHeld = true; await alphaCatalogRefreshGate.promise; }
+          else { heldAlphaProfiles.push(requestUrl.searchParams.get('profile_id')); await alphaCatalogRefreshGate.promise; }
         }
         try { await route.fulfill(json({ models: [
           { id: 'test_gpt_alpha', name: 'Test GPT Alpha', input: ['text'], apiKey: 'test_catalog_secret' },
@@ -363,7 +365,9 @@ test('real UI keeps model choices available, persists the latest choice, restore
     holdAlphaPreferencesGet = true;
     await page.reload();
     await waitForFlag(() => alphaPreferencesGetHeld, 'pending alpha preferences refresh');
-    await waitForFlag(() => alphaCatalogRefreshHeld, 'pending cached ChatGPT model refresh');
+    // Chat and voice use separate profiles. Both must start before comparing request counts.
+    await waitForFlag(() => heldAlphaProfiles.includes('test_chat_alpha') && heldAlphaProfiles.includes('test_chat_alpha_secondary'), 'pending chat and voice catalog refreshes');
+    assert.deepEqual([...heldAlphaProfiles].sort(), ['test_chat_alpha', 'test_chat_alpha_secondary']);
     const heldCatalogCalls = chatModelCalls;
     assert.equal(await page.getByLabel('聊天模型来源', { exact: true }).inputValue(), 'chatgpt');
     const reopenedModel = page.getByLabel('ChatGPT 模型', { exact: true });

@@ -28,7 +28,7 @@ import { SegmentControl } from "@/components/ui/SegmentControl";
 import { useToast } from "@/components/ui/Toast";
 import { VoiceConfirmEntry } from "@/components/ui/VoiceConfirmEntry";
 import { QuickAiButton } from "@/components/ui/QuickAiButton";
-import { getLocalDateStr } from "@/lib/date";
+import { getLocalDateStr, isValidDateStr } from "@/lib/date";
 import { compressImageForOcr } from "@/lib/upload";
 import { useBabyStore } from "@/stores/useBabyStore";
 import { WhoPercentileBreakdown } from "@/components/growth/WhoPercentileCard";
@@ -166,6 +166,16 @@ export function GrowthForm({
   const handleFormSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (isSaving) return; // Prevent double submit
+    if (!isValidDateStr(date) || date > getLocalDateStr() || (baby?.birthDate && date < baby.birthDate.slice(0, 10))) {
+      showToast("请核对测量日期，不能早于出生日期或晚于今天");
+      return;
+    }
+    const invalid = (value: string, min: number, max: number) =>
+      value !== "" && !(Number(value) >= min && Number(value) <= max);
+    if (invalid(weight, 0.5, 50) || invalid(height, 20, 150) || invalid(head, 20, 60)) {
+      showToast("请核对体重 (0.5–50 kg)、身长 (20–150 cm) 和头围 (20–60 cm)");
+      return;
+    }
     if (!weight && !height && !head) {
       showToast("请至少输入一项测量数据");
       return;
@@ -175,9 +185,9 @@ export function GrowthForm({
     try {
       await onSubmit({
         date,
-        weightKg: weight ? parseFloat(weight) : undefined,
-        heightCm: height ? parseFloat(height) : undefined,
-        headCircumferenceCm: head ? parseFloat(head) : undefined,
+        weightKg: weight ? Number(weight) : undefined,
+        heightCm: height ? Number(height) : undefined,
+        headCircumferenceCm: head ? Number(head) : undefined,
         imageUrl: uploadedImageUrl || null,
       });
     } finally {
@@ -470,9 +480,9 @@ export function GrowthForm({
 
       {/* Live WHO Percentile Evaluation Preview */}
       {(() => {
-        const wNum = weight ? parseFloat(weight) : undefined;
-        const hNum = height ? parseFloat(height) : undefined;
-        const hdNum = head ? parseFloat(head) : undefined;
+        const wNum = weight ? Number(weight) : undefined;
+        const hNum = height ? Number(height) : undefined;
+        const hdNum = head ? Number(head) : undefined;
         const whoMetrics = getWhoMetricsForBaby(baby, date, {
           weightKg: wNum && !Number.isNaN(wNum) && wNum > 0 ? wNum : undefined,
           heightCm: hNum && !Number.isNaN(hNum) && hNum > 0 ? hNum : undefined,

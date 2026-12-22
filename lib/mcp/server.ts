@@ -1,3 +1,5 @@
+import { supplementFields, toolSleepInterval, toolTimestamp } from "@/lib/records/tool-input";
+import { positiveDose } from "@/lib/growdesk/nutrition-validation";
 /**
  * Remote MCP Server implementation for External AI Agents (Gemini Spark, ChatGPT, Claude, Cursor, etc.)
  * Fine-grained low-granularity tools returning pure raw database records with explicit user identity,
@@ -21,6 +23,9 @@ import {
   localTimeToUtcIso,
 } from "@/lib/date";
 import { formatSupplementAmount, fromGrowDeskSupplementProduct, normalizeNutrients, parseSupplementAmount, type GrowDeskSupplementProduct } from "@/lib/growdesk/nutrition-compat";
+import { MEDICATION_CATALOG } from "@/lib/medication-safety";
+import { checkMedicationSafety } from "@/lib/records/check-medication";
+import { createMedicationRecord, listMedicationRecords } from "@/lib/records/medication";
 import * as records from "@/lib/records/service";
 import { performWebSearch } from "@/lib/agent/search";
 import { checkRateLimit } from "@/lib/rate-limit";
@@ -30,7 +35,7 @@ import type { UserPrincipal } from "@/lib/oauth/types";
 import { GROWDESK_CONFIG } from "@/lib/config";
 import { mcpGrowdeskFetch, withMcpRequestContext } from "@/lib/growdesk/mcp-client";
 import { countHealthMeasurementMutations } from "@/lib/mcp/health-measurement-actions";
-import { BridgeError, requireData } from "@/lib/growdesk/bridge-protocol";
+import { BridgeError, requireData, type BridgeFetch } from "@/lib/growdesk/bridge-protocol";
 import { toGrowDeskFeedingCreatePayload, fromGrowDeskFeedingRecord } from "@/lib/growdesk/feeding-compat";
 import { toGrowDeskSleepCreatePayload, fromGrowDeskSleepRecord } from "@/lib/growdesk/sleep-compat";
 import { toGrowDeskDiaperCreatePayload, fromGrowDeskDiaperRecord } from "@/lib/growdesk/diaper-compat";
@@ -47,10 +52,13 @@ import { type GrowDeskFoodRecord } from "@/lib/growdesk/food-compat";
 import { type GrowDeskSupplementRecord } from "@/lib/growdesk/supplement-compat";
 import { type GrowDeskGrowthRecord } from "@/lib/growdesk/growth-compat";
 import { fromGrowDeskTimelineResponse } from "@/lib/growdesk/timeline-compat";
-import { fetchLegacyRecordList } from "@/lib/growdesk/record-list";
-import { recordPath, requireWriteData } from "@/lib/growdesk/record-route-helpers";
+import { getFeedingEffectiveMl } from "@/lib/nutrition/breastmilk";
+import { familyDayBounds, sleepMinutesInDay, fetchLegacyRecordList } from "@/lib/growdesk/record-list";
+import { latestRecordOnDate, recordPath, requireWriteData } from "@/lib/growdesk/record-route-helpers";
+import { appendRecipe, createRecipe, listRecipes } from "@/lib/growdesk/food-plan-history";
 import { foodPlanWriteBody, readGrowDeskFoodPlan } from "@/lib/growdesk/food-plan-state";
 import { fromGrowDeskBook } from "@/lib/growdesk/book-compat";
+import { MEDICATION_FIELD_LIMITS } from "@/types/medication";
 
 export interface UserIdentitySummary {
   id: string;
@@ -74,6 +82,18 @@ export function checkScope(principal: UserPrincipal, requiredScope: "read" | "wr
   }
   return false;
 }
+
+const medicationAdministrationSchema = {
+  type: "object",
+  required: ["medicineName", "doseAmount", "doseUnit", "administeredAt"],
+  properties: {
+    medicineName: { type: "string", minLength: 1, maxLength: MEDICATION_FIELD_LIMITS.medicineName, description: "家长报告的药品名称，按包装或处方写法填写" },
+    doseAmount: { type: "number", exclusiveMinimum: 0, description: "该次服用量" },
+    doseUnit: { type: "string", minLength: 1, maxLength: MEDICATION_FIELD_LIMITS.doseUnit, description: "该次服用量的单位，例如 mL 或 mg" },
+    administeredAt: { type: "string", format: "date-time", description: "该次服用时间，ISO 8601 含时区" },
+    weightKg: { type: "number", exclusiveMinimum: 0, description: "家长明确核实的当次宝宝体重（kg）。未知时省略" },
+  },
+} as const;
 
 const vaccineRecordInputSchema = {
   type: "object",
@@ -465,6 +485,16 @@ export function createMcpServer(principal: UserPrincipal, options?: { accessToke
     source: "mcp",
     sourceAgent,
   };
+  const medicationFetch: BridgeFetch = (path, options) => mcpGrowdeskFetch(path, {
+    ...options,
+    idempotencyScope: "operation",
+  });
+  const medicationCtx = {
+    ...recCtx,
+    birthDate: baby.birthDate,
+    accessToken: GROWDESK_CONFIG.enabled ? accessToken : undefined,
+    fetchApi: medicationFetch,
+  };
 
   const currentUserSummary: UserIdentitySummary = {
     id: principal.userId,
@@ -568,6 +598,37 @@ export function createMcpServer(principal: UserPrincipal, options?: { accessToke
             properties: {
               date: { type: "string", description: "查询日期 (YYYY-MM-DD，留空则查全部近期记录)" },
               limit: { type: "number", description: "返回条数上限 (1-100，默认 50)" },
+            },
+          },
+        },
+        {
+          name: "get_medication_catalog",
+          description: "查询常见药品的参考用法、核对提示和原始来源。用宝宝手头药品的具体说明书或处方核实剂型、浓度和用法。",
+          annotations: { readOnlyHint: true },
+          inputSchema: { type: "object", properties: {} },
+        },
+        {
+          name: "check_medication_safety",
+          description: "根据当前授权宝宝的用药记录核对这一笔用药，返回 warnings 和 limitations。向家长说明提示和资料限制。核对结果仅作记录前参考，按具体说明书或处方确认用法。",
+          annotations: { readOnlyHint: true },
+          inputSchema: {
+            ...medicationAdministrationSchema,
+            properties: {
+              ...medicationAdministrationSchema.properties,
+              id: { type: "string", description: "核对已存在的一条记录时填写其 ID，以免把该笔记录重复计算" },
+            },
+          },
+        },
+        {
+          name: "get_medication_records",
+          description: "查询当前授权宝宝实际服用药物的记录，按服用时间从新到旧返回。每条含药名、单次用量及单位、服用时间、备注和记录人。",
+          inputSchema: {
+            type: "object",
+            properties: {
+              date: { type: "string", format: "date", description: "北京时间的日期 YYYY-MM-DD，与 from、to 二选一" },
+              from: { type: "string", format: "date-time", description: "服用时间起点，ISO 8601 含时区" },
+              to: { type: "string", format: "date-time", description: "服用时间终点（不含该时刻），ISO 8601 含时区" },
+              limit: { type: "integer", minimum: 1, maximum: 100, default: 50, description: "返回条数上限" },
             },
           },
         },
@@ -736,7 +797,7 @@ export function createMcpServer(principal: UserPrincipal, options?: { accessToke
               type: { type: "string", enum: ["day", "night"], description: "day(白天小睡), night(夜间长觉)" },
               nightWakingCount: { type: "number", description: "夜醒次数 (夜觉可选)" },
               notes: { type: "string", description: "睡眠状态备注" },
-              date: { type: "string", description: "日期 (YYYY-MM-DD，默认今天)" },
+              date: { type: "string", description: "入睡日期 (YYYY-MM-DD，跨夜默认昨天，其他默认今天)" },
             },
           },
         },
@@ -846,6 +907,19 @@ export function createMcpServer(principal: UserPrincipal, options?: { accessToke
               date: { type: "string", description: "日期 (YYYY-MM-DD，默认今天)" },
               time: { type: "string", description: "时间 (HH:mm，默认当前时间)" },
               notes: { type: "string", description: "备注" },
+            },
+          },
+        },
+        {
+          name: "record_medication",
+          description: "登记家长明确已实际服用的药名、单次用量、单位和时间。缺少信息时先向家长核实。出现安全警告时，先向家长展示警告，并由家长再次明确确实已经服用后才能提交确认。",
+          inputSchema: {
+            ...medicationAdministrationSchema,
+            properties: {
+              ...medicationAdministrationSchema.properties,
+              acknowledgeActualAdministration: { type: "boolean", description: "仅在向家长展示警告且家长再次明确这一次确实已服用后传 true。首次提交时省略" },
+              notes: { type: "string", maxLength: MEDICATION_FIELD_LIMITS.notes, description: "家长提供的备注" },
+              clientId: { type: "string", maxLength: MEDICATION_FIELD_LIMITS.clientId, description: "幂等键，重试同一次用药记录时沿用" },
             },
           },
         },
@@ -1057,6 +1131,63 @@ export function createMcpServer(principal: UserPrincipal, options?: { accessToke
     delete args.accountId;
 
     try {
+      if (name === "get_medication_catalog" || name === "check_medication_safety") {
+        if (!checkScope(principal, "read")) {
+          throw new McpError(ErrorCode.InvalidRequest, "Forbidden: Missing baby:read scope");
+        }
+
+        const data = name === "get_medication_catalog" ? MEDICATION_CATALOG : await checkMedicationSafety(medicationCtx, {
+          medicineName: args.medicineName,
+          doseAmount: args.doseAmount,
+          doseUnit: args.doseUnit,
+          administeredAt: args.administeredAt,
+          weightKg: args.weightKg,
+          id: args.id,
+        });
+        await logToolCall(name, "success", startTime);
+        return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
+      }
+
+      if (name === "get_medication_records") {
+        if (!checkScope(principal, "read")) {
+          throw new McpError(ErrorCode.InvalidRequest, "Forbidden: Missing baby:read scope");
+        }
+
+        const list = await listMedicationRecords(medicationCtx, { date: args.date, from: args.from, to: args.to, limit: args.limit });
+        const memberLookup = list.length ? await getFamilyMemberLookup(baby.familyId, accessToken) : new Map<string, UserIdentitySummary>();
+        const data = list.map((record) => ({
+          ...record,
+          recordedBy: resolveRecorder(record.recordedById, memberLookup, principal),
+        }));
+        await logToolCall(name, "success", startTime);
+        return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
+      }
+
+      if (name === "record_medication") {
+        if (!checkScope(principal, "write")) {
+          throw new McpError(ErrorCode.InvalidRequest, "Forbidden: Missing baby:write scope");
+        }
+
+        const { safety, ...record } = await createMedicationRecord(medicationCtx, {
+          medicineName: args.medicineName,
+          doseAmount: args.doseAmount,
+          doseUnit: args.doseUnit,
+          administeredAt: args.administeredAt,
+          weightKg: args.weightKg,
+          acknowledgeActualAdministration: args.acknowledgeActualAdministration,
+          notes: args.notes,
+          clientId: args.clientId,
+        });
+        const data = {
+          success: true,
+          action: name,
+          record: { ...record, recordedBy: currentUserSummary },
+          ...safety,
+        };
+        await logToolCall(name, "success", startTime);
+        return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
+      }
+
       // ═════════════════════════════════════════════════════════════════════
       // 1. get_current_user (Identity Read)
       // ═════════════════════════════════════════════════════════════════════
@@ -1860,24 +1991,9 @@ export function createMcpServer(principal: UserPrincipal, options?: { accessToke
         if (GROWDESK_CONFIG.enabled) {
           const res = await mcpGrowdeskFetch<any>(`/api/v1/babies/${babyId}/food-plan`, { accessToken });
           const state = readGrowDeskFoodPlan(res, babyId);
-          const rawPlans = state.planData.plans;
-          if (rawPlans !== undefined && !Array.isArray(rawPlans)) {
-            throw new BridgeError(502, "UPSTREAM_INVALID_RESPONSE", "GrowDesk 辅食计划列表格式错误");
-          }
-          let plans: any[] = rawPlans ? [...rawPlans] as any[] : [];
-          if (args.date) {
-            plans = plans.filter((p: any) => p.date === args.date);
-          }
-          const rawList = plans.slice(0, limit).map((p: any) => ({
-            id: p.id,
-            date: p.date,
-            name: p.name,
-            ingredients: Array.isArray(p.ingredients) ? p.ingredients : safeJsonParse(p.ingredients, []),
-            steps: Array.isArray(p.steps) ? p.steps : safeJsonParse(p.steps, []),
-            nutrition: p.nutrition || "",
-            tags: Array.isArray(p.tags) ? p.tags : safeJsonParse(p.tags, []),
-            createdAt: p.createdAt,
-          }));
+          const query = new URLSearchParams({ limit: String(limit) });
+          if (args.date !== undefined) query.set("date", String(args.date));
+          const rawList = listRecipes(state, query);
 
           await logToolCall(name, "success", startTime);
           return { content: [{ type: "text", text: JSON.stringify(rawList, null, 2) }] };
@@ -1932,15 +2048,8 @@ export function createMcpServer(principal: UserPrincipal, options?: { accessToke
             fetchLegacyRecordList<GrowDeskFoodRecord>(mcpGrowdeskFetch, accessToken || "", babyId, dateQuery, "food"),
           ]);
           const legacyFeedings = feedings.map(fromGrowDeskFeedingRecord);
-          const legacySleeps = sleeps.map(fromGrowDeskSleepRecord);
-          const totalFeedingMl = legacyFeedings.reduce((sum, f) => sum + (f.amountMl || 0), 0);
-          let totalSleepMinutes = 0;
-          for (const s of legacySleeps) {
-            if (s.startTime && s.endTime) {
-              const diff = new Date(s.endTime).getTime() - new Date(s.startTime).getTime();
-              if (diff > 0) totalSleepMinutes += Math.round(diff / 60000);
-            }
-          }
+          const totalFeedingMl = legacyFeedings.reduce((sum, f) => sum + getFeedingEffectiveMl(f), 0);
+          const totalSleepMinutes = sleepMinutesInDay(sleeps, await familyDayBounds(mcpGrowdeskFetch, accessToken || "", babyId, targetDate));
           const summary = {
             date: targetDate,
             totalFeedingMl,
@@ -2035,7 +2144,7 @@ export function createMcpServer(principal: UserPrincipal, options?: { accessToke
         );
 
         if (GROWDESK_CONFIG.enabled) {
-          const timestamp = args.timestamp || new Date().toISOString();
+          const timestamp = toolTimestamp(args.timestamp);
           const payload = toGrowDeskFeedingCreatePayload({
             babyId,
             type: feedingType,
@@ -2101,16 +2210,7 @@ export function createMcpServer(principal: UserPrincipal, options?: { accessToke
         }
 
         if (GROWDESK_CONFIG.enabled) {
-          const date = args.date && isValidDateStr(args.date) ? args.date : getLocalDateStr();
-          const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
-          let startIso = args.startTime;
-          if (typeof startIso === "string" && TIME_RE.test(startIso.trim())) {
-            startIso = localTimeToUtcIso(startIso.trim(), date);
-          }
-          let endIso = args.endTime;
-          if (typeof endIso === "string" && TIME_RE.test(endIso.trim())) {
-            endIso = localTimeToUtcIso(endIso.trim(), date);
-          }
+          const { startIso, endIso } = toolSleepInterval(args);
           const sleepType = args.type === "day" ? "nap" : (args.type || "nap");
           const payload = toGrowDeskSleepCreatePayload({
             babyId,
@@ -2172,12 +2272,7 @@ export function createMcpServer(principal: UserPrincipal, options?: { accessToke
         }
 
         if (GROWDESK_CONFIG.enabled) {
-          let ts = args.timestamp;
-          if (!ts) {
-            ts = new Date().toISOString();
-          } else if (/^([01]\d|2[0-3]):([0-5]\d)$/.test(String(ts).trim())) {
-            ts = localTimeToUtcIso(String(ts).trim(), getLocalDateStr());
-          }
+          const ts = toolTimestamp(args.timestamp);
           const payload = toGrowDeskDiaperCreatePayload({
             babyId,
             type: args.type || "pee",
@@ -2516,13 +2611,8 @@ export function createMcpServer(principal: UserPrincipal, options?: { accessToke
 
         const suppName = String(args.name || "").trim();
         if (!suppName) throw new Error("请提供补剂名称");
-        const dose = typeof args.dose === "number" && Number.isFinite(args.dose) && args.dose > 0 && args.dose <= 100 ? args.dose : 1.0;
+        const { dose, date: recordDate, time: recordTime } = supplementFields(args);
         const unitName = args.unitName ? String(args.unitName).trim() : "粒";
-        if (args.date && !isValidDateStr(args.date)) {
-          throw new Error("date 必须为有效的 YYYY-MM-DD 格式");
-        }
-        const recordDate = args.date || getLocalDateStr();
-        const recordTime = args.time && /^([01]\d|2[0-3]):([0-5]\d)$/.test(args.time) ? args.time : getLocalTimeStr();
 
         if (GROWDESK_CONFIG.enabled) {
           const occurredAt = localTimeToUtcIso(recordTime, recordDate);
@@ -2634,7 +2724,7 @@ export function createMcpServer(principal: UserPrincipal, options?: { accessToke
         const brand = String(args.brand || suppName).trim() || suppName;
         const dosageForm = String(args.dosageForm || "drops").trim();
         const unitName = String(args.unitName || "滴").trim() || "滴";
-        const defaultDose = typeof args.defaultDose === "number" && Number.isFinite(args.defaultDose) && args.defaultDose > 0 ? args.defaultDose : 1;
+        const defaultDose = args.defaultDose === undefined ? 1 : positiveDose(args.defaultDose);
         const notes = typeof args.notes === "string" && args.notes.trim() ? args.notes.trim() : null;
         const nutrients = normalizeNutrients(args.nutrients);
 
@@ -2693,35 +2783,22 @@ export function createMcpServer(principal: UserPrincipal, options?: { accessToke
             accessToken,
           });
           const state = readGrowDeskFoodPlan(existingRes, babyId);
-          const existingData = state.planData;
-          const newPlan = {
-            id: crypto.randomUUID(),
-            name: String(args.name || "辅食食谱").trim().slice(0, 100),
-            date,
-            ingredients,
-            steps,
-            nutrition: String(args.nutrition || "").slice(0, 500),
-            tags,
-            recordedBy: currentUserSummary,
-            createdAt: new Date().toISOString(),
-          };
-          if (existingData.plans !== undefined && !Array.isArray(existingData.plans)) {
-            throw new BridgeError(502, "UPSTREAM_INVALID_RESPONSE", "GrowDesk 辅食计划列表格式错误");
-          }
-          const plans = Array.isArray(existingData.plans) ? [...existingData.plans] : [];
-          plans.unshift(newPlan);
+          const newPlan = createRecipe({
+            name: String(args.name || "辅食食谱"), date, ingredients, steps,
+            nutrition: String(args.nutrition || ""), tags,
+          }, babyId);
 
           const putRes = await mcpGrowdeskFetch(`/api/v1/babies/${babyId}/food-plan`, {
             method: "PUT",
             accessToken,
-            body: foodPlanWriteBody(state, { ...existingData, plans }),
+            body: foodPlanWriteBody(state, appendRecipe(state, newPlan)),
           });
           requireWriteData(putRes, "Failed to save food plan");
 
           const data = {
             success: true,
             action: "record_food_plan",
-            record: newPlan,
+            record: { ...newPlan, recordedBy: currentUserSummary },
           };
           await logToolCall(name, "success", startTime);
           return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
@@ -2770,45 +2847,17 @@ export function createMcpServer(principal: UserPrincipal, options?: { accessToke
         const type = String(args.type);
         let targetId = typeof args.id === "string" ? args.id.trim() : (typeof args.recordId === "string" ? args.recordId.trim() : "");
         const date = typeof args.date === "string" && isValidDateStr(args.date) ? args.date : undefined;
-        let baseVersion: number | undefined;
+        let baseVersion: string | undefined;
 
         if (GROWDESK_CONFIG.enabled) {
           if (!targetId && date) {
-            if (type === "growth") {
-              const res = await mcpGrowdeskFetch<any[]>(`/api/v1/babies/${babyId}/growth-measurements`, { accessToken });
-              const list = requireList<any>(res, "MCP 数据");
-              const found = list.find((r: any) => r.measurementDate?.slice(0, 10) === date || r.date === date);
-              if (found) {
-                targetId = found.id;
-                if (Number.isInteger(found.version)) baseVersion = found.version;
-              }
-            } else if (type === "medical_report") {
-              const res = await mcpGrowdeskFetch<any[]>(`/api/v1/babies/${babyId}/medical-reports`, { accessToken });
-              const list = requireList<any>(res, "MCP 数据");
-              const found = list.find((r: any) => r.reportDate?.slice(0, 10) === date || r.date === date);
-              if (found) {
-                targetId = found.id;
-                if (Number.isInteger(found.version)) baseVersion = found.version;
-              }
-            } else if (type === "vaccine") {
-              const res = await mcpGrowdeskFetch<any[]>(`/api/v1/babies/${babyId}/vaccines/records?limit=50`, { accessToken, headers: { "x-growdesk-representation": "ledger" } });
-              const list = requireList<any>(res, "MCP 数据");
-              const found = list.find((r: any) => (r.completedDate || r.administeredDate || r.scheduledDate || r.date)?.slice(0, 10) === date);
-              if (found) {
-                targetId = found.id;
-                if (Number.isInteger(found.version)) baseVersion = found.version;
-              }
-            } else if (type === "feeding" || type === "sleep" || type === "diaper" || type === "food" || type === "supplement") {
-              const res = await mcpGrowdeskFetch<any[]>(`/api/v1/babies/${babyId}/records/${type}?limit=50`, { accessToken });
-              const list = requireList<any>(res, "MCP 数据");
-              const found = list.find((r: any) => (r.occurredAt || r.startTime || r.date)?.slice(0, 10) === date);
-              if (found) {
-                targetId = found.id;
-                if (Number.isInteger(found.version)) baseVersion = found.version;
-              }
-            }
+            const found = await latestRecordOnDate(
+              (path, options) => mcpGrowdeskFetch(path, type === "vaccine"
+                ? { ...options, headers: { "x-growdesk-representation": "ledger" } } : options),
+              accessToken || "", babyId, type, date,
+            );
+            if (found) { targetId = found.id; baseVersion = found.version; }
           }
-
           if (!targetId) {
             throw new Error(`未找到指定的 ${type} 记录，请确认记录 ID 或具体日期`);
           }
@@ -2820,7 +2869,7 @@ export function createMcpServer(principal: UserPrincipal, options?: { accessToke
             idempotencyKey: clientId,
             body: baseVersion === undefined ? {} : { baseVersion: String(baseVersion) },
           });
-          requireWriteData(delRes, `Failed to delete ${type} record`);
+          if (requireWriteData(delRes, `Failed to delete ${type} record`).deletedId !== targetId) throw new BridgeError(502, "UPSTREAM_INVALID_RESPONSE", "删除回执不匹配，请刷新核对");
 
           const data = {
             success: true,
@@ -3173,27 +3222,16 @@ export function createMcpServer(principal: UserPrincipal, options?: { accessToke
 
         if (GROWDESK_CONFIG.enabled) {
           if (!accessToken) throw new BridgeError(401, "MCP_TOKEN_REQUIRED", "缺少 MCP 授权令牌");
-          const query = new URLSearchParams({ date: targetDate, limit: "15" });
+          const query = new URLSearchParams({ date: targetDate });
           const [feedings, sleep, diapers, foods, timelineEntries] = await Promise.all([
             fetchLegacyRecordList<GrowDeskFeedingRecord>(mcpGrowdeskFetch, accessToken || "", babyId, query, "feeding"),
             fetchLegacyRecordList<GrowDeskSleepRecord>(mcpGrowdeskFetch, accessToken || "", babyId, query, "sleep"),
             fetchLegacyRecordList<GrowDeskDiaperRecord>(mcpGrowdeskFetch, accessToken || "", babyId, query, "diaper"),
             fetchLegacyRecordList<GrowDeskFoodRecord>(mcpGrowdeskFetch, accessToken || "", babyId, query, "food"),
-            fetchLegacyRecordList<any>(mcpGrowdeskFetch, accessToken, babyId, query, "timeline"),
+            fetchLegacyRecordList<any>(mcpGrowdeskFetch, accessToken, babyId, new URLSearchParams({ date: targetDate, limit: "15" }), "timeline"),
           ]);
-          let totalFeedingMl = 0;
-          for (const f of feedings) {
-            if (f.amountMl) totalFeedingMl += Number(f.amountMl);
-          }
-          let totalSleepMinutes = 0;
-          for (const s of sleep) {
-            const start = (s as any).startTime || (s as any).startedAt;
-            const end = (s as any).endTime || (s as any).endedAt;
-            if (start && end) {
-              const diff = new Date(end).getTime() - new Date(start).getTime();
-              if (diff > 0) totalSleepMinutes += Math.round(diff / 60000);
-            }
-          }
+          const totalFeedingMl = feedings.map(fromGrowDeskFeedingRecord).reduce((sum, f) => sum + getFeedingEffectiveMl(f), 0);
+          const totalSleepMinutes = sleepMinutesInDay(sleep, await familyDayBounds(mcpGrowdeskFetch, accessToken, babyId, targetDate));
           const dailySummary = {
             date: targetDate,
             totalFeedingMl,
@@ -3249,6 +3287,8 @@ export function createMcpServer(principal: UserPrincipal, options?: { accessToke
           throw new McpError(ErrorCode.InvalidRequest, "Forbidden: Missing baby:write scope");
         }
 
+        if (args.supplement) supplementFields(args.supplement);
+        if (args.foodPlan?.date !== undefined && !isValidDateStr(args.foodPlan.date)) throw new Error("食谱日期无效");
         const savedItems: string[] = [];
 
         if (GROWDESK_CONFIG.enabled) {
@@ -3285,7 +3325,7 @@ export function createMcpServer(principal: UserPrincipal, options?: { accessToke
               rightMinutes: f.rightMinutes,
               spitUp: f.spitUp,
               notes: f.notes,
-              timestamp: f.timestamp || new Date().toISOString(),
+              timestamp: toolTimestamp(f.timestamp),
               formulaProductId: formulaProductId || undefined,
               source: "mcp",
               sourceAgent,
@@ -3297,12 +3337,7 @@ export function createMcpServer(principal: UserPrincipal, options?: { accessToke
 
           if (args.sleep) {
             const s = args.sleep;
-            const date = s.date && isValidDateStr(s.date) ? s.date : getLocalDateStr();
-            const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
-            let startIso = s.startTime;
-            if (typeof startIso === "string" && TIME_RE.test(startIso.trim())) startIso = localTimeToUtcIso(startIso.trim(), date);
-            let endIso = s.endTime;
-            if (typeof endIso === "string" && TIME_RE.test(endIso.trim())) endIso = localTimeToUtcIso(endIso.trim(), date);
+            const { startIso, endIso } = toolSleepInterval(s);
             const payload = toGrowDeskSleepCreatePayload({
               babyId,
               startedAt: startIso,
@@ -3320,10 +3355,7 @@ export function createMcpServer(principal: UserPrincipal, options?: { accessToke
 
           if (args.diaper) {
             const d = args.diaper;
-            let timestamp = d.timestamp || new Date().toISOString();
-            if (typeof timestamp === "string" && /^([01]\d|2[0-3]):([0-5]\d)$/.test(timestamp.trim())) {
-              timestamp = localTimeToUtcIso(timestamp.trim(), getLocalDateStr());
-            }
+            const timestamp = toolTimestamp(d.timestamp);
             const payload = toGrowDeskDiaperCreatePayload({
               babyId,
               type: d.type || "pee",
@@ -3363,10 +3395,8 @@ export function createMcpServer(principal: UserPrincipal, options?: { accessToke
             const sp = args.supplement;
             const supplementName = String(sp.name || "").trim();
             if (!supplementName) throw new Error("补剂事件必须提供补剂名称");
-            const dose = typeof sp.dose === "number" && Number.isFinite(sp.dose) && sp.dose > 0 && sp.dose <= 100 ? sp.dose : 1;
+            const { dose, date, time } = supplementFields(sp);
             const unitName = sp.unitName ? String(sp.unitName).trim() : "粒";
-            const date = sp.date && isValidDateStr(sp.date) ? sp.date : getLocalDateStr();
-            const time = sp.time && /^([01]\d|2[0-3]):([0-5]\d)$/.test(sp.time) ? sp.time : getLocalTimeStr();
             requests.push({
               method: "POST",
               path: `/api/v1/babies/${encodeURIComponent(babyId)}/records/supplement`,
@@ -3388,27 +3418,15 @@ export function createMcpServer(principal: UserPrincipal, options?: { accessToke
               accessToken,
             });
             const state = readGrowDeskFoodPlan(existingRes, babyId);
-            const newPlan = {
-              id: crypto.randomUUID(),
-              name: String(fp.name || "辅食食谱").trim().slice(0, 100),
-              date: fp.date && isValidDateStr(fp.date) ? fp.date : getLocalDateStr(),
-              ingredients: Array.isArray(fp.ingredients) ? fp.ingredients : [],
-              steps: Array.isArray(fp.steps) ? fp.steps : [],
-              nutrition: String(fp.nutrition || "").slice(0, 500),
-              tags: Array.isArray(fp.tags) ? fp.tags : ["营养辅食"],
-              recordedBy: currentUserSummary,
-              createdAt: new Date().toISOString(),
-            };
-            const existingPlans = state.planData.plans;
-            if (existingPlans !== undefined && !Array.isArray(existingPlans)) {
-              throw new BridgeError(502, "UPSTREAM_INVALID_RESPONSE", "GrowDesk 辅食计划列表格式错误");
-            }
-            const plans = Array.isArray(existingPlans) ? [...existingPlans] : [];
-            plans.unshift(newPlan);
+            const newPlan = createRecipe({
+              name: String(fp.name || "辅食食谱"), date: fp.date ?? getLocalDateStr(),
+              ingredients: fp.ingredients ?? [], steps: fp.steps ?? [],
+              nutrition: String(fp.nutrition || ""), tags: fp.tags ?? ["营养辅食"],
+            }, babyId);
             requests.push({
               method: "PUT",
               path: `/api/v1/babies/${encodeURIComponent(babyId)}/food-plan`,
-              body: foodPlanWriteBody(state, { ...state.planData, plans }),
+              body: foodPlanWriteBody(state, appendRecipe(state, newPlan)),
             });
             labels.push("📋 辅食食谱计划");
             planIds.push(newPlan.id);
@@ -3533,8 +3551,7 @@ export function createMcpServer(principal: UserPrincipal, options?: { accessToke
                 },
               });
             }
-            const recordDate = sp.date && isValidDateStr(sp.date) ? sp.date : getLocalDateStr();
-            const recordTime = sp.time && /^([01]\d|2[0-3]):([0-5]\d)$/.test(sp.time) ? sp.time : getLocalTimeStr();
+            const { dose, date: recordDate, time: recordTime } = supplementFields(sp);
             const suppRecord = await prisma.supplementRecord.create({
               data: {
                 babyId,
@@ -3544,7 +3561,7 @@ export function createMcpServer(principal: UserPrincipal, options?: { accessToke
                 sourceAgent,
                 date: recordDate,
                 time: recordTime,
-                dose: typeof sp.dose === "number" && Number.isFinite(sp.dose) && sp.dose > 0 && sp.dose <= 100 ? sp.dose : 1.0,
+                dose,
                 unitName: sp.unitName ? String(sp.unitName).trim() : suppProduct.unitName,
                 notes: sp.notes ? String(sp.notes).slice(0, 500) : null,
               },
@@ -3678,44 +3695,16 @@ export function createMcpServer(principal: UserPrincipal, options?: { accessToke
             const type = String(del.type);
             let targetId = typeof del.id === "string" ? del.id.trim() : "";
             const date = typeof del.date === "string" && isValidDateStr(del.date) ? del.date : undefined;
-            let baseVersion: number | undefined;
+            let baseVersion: string | undefined;
 
             if (!targetId && date) {
-              if (type === "growth") {
-                const res = await mcpGrowdeskFetch<any[]>(`/api/v1/babies/${babyId}/growth-measurements`, { accessToken });
-                const list = requireList<any>(res, "MCP 数据");
-                const found = list.find((r: any) => r.measurementDate?.slice(0, 10) === date || r.date === date);
-                if (found) {
-                  targetId = found.id;
-                  if (Number.isInteger(found.version)) baseVersion = found.version;
-                }
-              } else if (type === "medical_report") {
-                const res = await mcpGrowdeskFetch<any[]>(`/api/v1/babies/${babyId}/medical-reports`, { accessToken });
-                const list = requireList<any>(res, "MCP 数据");
-                const found = list.find((r: any) => r.reportDate?.slice(0, 10) === date || r.date === date);
-                if (found) {
-                  targetId = found.id;
-                  if (Number.isInteger(found.version)) baseVersion = found.version;
-                }
-              } else if (type === "vaccine") {
-                const res = await mcpGrowdeskFetch<any[]>(`/api/v1/babies/${babyId}/vaccines/records?limit=50`, { accessToken, headers: { "x-growdesk-representation": "ledger" } });
-                const list = requireList<any>(res, "MCP 数据");
-                const found = list.find((r: any) => (r.completedDate || r.administeredDate || r.scheduledDate || r.date)?.slice(0, 10) === date);
-                if (found) {
-                  targetId = found.id;
-                  if (Number.isInteger(found.version)) baseVersion = found.version;
-                }
-              } else if (type === "feeding" || type === "sleep" || type === "diaper" || type === "food" || type === "supplement") {
-                const res = await mcpGrowdeskFetch<any[]>(`/api/v1/babies/${babyId}/records/${type}?limit=50`, { accessToken });
-                const list = requireList<any>(res, "MCP 数据");
-                const found = list.find((r: any) => (r.occurredAt || r.startTime || r.date)?.slice(0, 10) === date);
-                if (found) {
-                  targetId = found.id;
-                  if (Number.isInteger(found.version)) baseVersion = found.version;
-                }
-              }
+              const found = await latestRecordOnDate(
+                (path, options) => mcpGrowdeskFetch(path, type === "vaccine"
+                  ? { ...options, headers: { "x-growdesk-representation": "ledger" } } : options),
+                accessToken || "", babyId, type, date,
+              );
+              if (found) { targetId = found.id; baseVersion = found.version; }
             }
-
             if (!targetId) throw new Error(`未找到指定的 ${type} 记录`);
 
             const clientId = typeof del.clientId === "string" && del.clientId.trim() ? del.clientId.trim() : undefined;
@@ -3725,7 +3714,7 @@ export function createMcpServer(principal: UserPrincipal, options?: { accessToke
               idempotencyKey: clientId,
               body: baseVersion === undefined ? {} : { baseVersion: String(baseVersion) },
             });
-            requireWriteData(deleteRes, `Failed to delete ${type} record`);
+            if (requireWriteData(deleteRes, `Failed to delete ${type} record`).deletedId !== targetId) throw new BridgeError(502, "UPSTREAM_INVALID_RESPONSE", "删除回执不匹配，请刷新核对");
             messages.push(`🗑️ 已成功删除 ${type} 记录 (ID: ${targetId})，系统已自动备份安全快照，随时可撤销恢复。`);
           }
 
@@ -4041,6 +4030,17 @@ export function createMcpServer(principal: UserPrincipal, options?: { accessToke
     } catch (err: any) {
       await logToolCall(name, "error", startTime, err.message);
       if (err instanceof McpError) throw err;
+      if (name === "record_medication" && err instanceof BridgeError && err.code === "MEDICATION_SAFETY_CONFIRMATION_REQUIRED") {
+        const data = {
+          error: true,
+          code: err.code,
+          confirmationRequired: true,
+          message: err.message,
+          warnings: arrayFrom(err.details, "warnings").filter((message) => typeof message === "string"),
+          limitations: arrayFrom(err.details, "limitations").filter((message) => typeof message === "string"),
+        };
+        return { isError: true, content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
+      }
       return {
         isError: true,
         content: [{ type: "text", text: JSON.stringify({ error: true, message: err?.message || "Internal error" }, null, 2) }],

@@ -57,7 +57,7 @@ function hasCompleteEditableRecord(type: TimelineEntry["type"], record: unknown)
 
 
 const typeMeta: Record<
-  TimelineEntry["type"],
+  Exclude<TimelineEntry["type"], "medication">,
   { title: string; icon: React.FC<{ size?: number; className?: string }>; color: string }
 > = {
   feeding: { title: "修改喂养记录", icon: Baby, color: "text-peach bg-peach/15" },
@@ -125,7 +125,7 @@ export const RecordEditDialog: React.FC<RecordEditDialogProps> = ({ item, onClos
     return () => controller.abort();
   }, [item, itemKey]);
 
-  if (!item) return null;
+  if (!item || item.type === "medication") return null;
 
   const meta = typeMeta[item.type] || typeMeta.feeding;
   const Icon = meta.icon;

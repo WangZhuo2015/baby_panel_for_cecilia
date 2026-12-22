@@ -99,10 +99,13 @@ function RegisterForm() {
         relation,
       });
 
-      const currentBaby = useBabyStore.getState().baby;
+      const { baby: currentBaby, family } = useBabyStore.getState();
       if (currentBaby) {
         showToast(`欢迎加入！已成功同步【${currentBaby.nickname}】的家庭记录 ✨`, "success");
         router.push("/");
+      } else if (!family || inviteCode.trim()) {
+        showToast(family ? "已加入家庭，请联系宝宝管理员授权" : "账号已创建，请创建或加入家庭", "success");
+        router.push("/family");
       } else {
         showToast("账号与家庭已创建！请继续添加宝宝资料 ✨", "success");
         router.push("/onboarding");
@@ -201,14 +204,14 @@ function RegisterForm() {
               </div>
               <CuteInput
                 type="text"
-                placeholder="输入 6 位家庭邀请码（可选）"
+                placeholder="输入家庭邀请码（可选）"
                 value={inviteCode}
                 onChange={handleInviteCodeChange}
-                maxLength={10}
+                maxLength={64}
               />
               <p className="text-[11px] text-text-muted mt-1 leading-relaxed">
                 {previewData?.found
-                  ? "已自动锁定受邀家庭，注册后直接同步已有宝宝档案。"
+                  ? "注册后加入受邀家庭，已有宝宝档案需要宝宝管理员单独授权。"
                   : "若不填写，注册后将为你创建全新家庭空间，并由你添加宝宝。"}
               </p>
             </div>

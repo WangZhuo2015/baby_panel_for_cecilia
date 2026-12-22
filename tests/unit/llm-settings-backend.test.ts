@@ -62,3 +62,13 @@ test("a failed settings mutation is sent once and never reaches the main runtime
       new Promise<void>((resolve) => selected.close(() => resolve()))]);
   }
 });
+
+test("medication routes and MCP use the configured Go service", () => {
+  const main = "http://127.0.0.1:3081";
+  const env = { GROWDESK_MEDICATION_API_URL: "http://127.0.0.1:3092" };
+  for (const route of ["/api/v1/babies/example/medication-records?limit=1", "/api/v1/babies/example/medication-records/one", "/api/v1/babies/example/timeline", "/api/v1/mcp/bridge"]) {
+    assert.equal(selectAiSettingsBackend(route, main, {}, env), env.GROWDESK_MEDICATION_API_URL);
+    assert.equal(selectAiSettingsBackend(route, main, {}, {}), main);
+  }
+  assert.equal(selectAiSettingsBackend("/api/v1/babies/example/records/feeding", main, {}, env), main);
+});

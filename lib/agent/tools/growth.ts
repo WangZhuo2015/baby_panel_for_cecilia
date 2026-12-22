@@ -1,12 +1,12 @@
+import { saveCloudRecord } from "@/lib/agent/tools/cloud-write";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { Type } from "@earendil-works/pi-ai";
-import { getLocalDateStr, isValidDateStr, addDays } from "@/lib/date";
+import { getLocalDateStr, isValidDateStr } from "@/lib/date";
 import { calculateAgeDetail } from "@/lib/age";
 import { estimatePercentile } from "@/lib/who-growth-standards";
 import * as records from "@/lib/records/service";
 import type { Baby } from "@/generated/prisma/client";
 import { GROWDESK_CONFIG } from "@/lib/config";
-import { growdeskFetch } from "@/lib/growdesk/client";
 import { toGrowDeskGrowthCreatePayload } from "@/lib/growdesk/growth-compat";
 import { optionalNumber, ok, fail, type Params } from "./helpers";
 
@@ -30,10 +30,11 @@ export function makeRecordGrowthTool(ctx: {
     executionMode: "sequential",
     execute: async (_id, raw) => {
       const params = raw as Params;
-      const date = typeof params.date === "string" && isValidDateStr(params.date) ? params.date : getLocalDateStr();
       const today = getLocalDateStr();
-      if (date > addDays(today, 1)) fail("测量日期不能是未来");
-      if (ctx.baby.birthDate && date < ctx.baby.birthDate) fail("测量日期不能早于出生日期");
+      const date = params.date === undefined ? today : params.date;
+      if (typeof date !== "string" || !isValidDateStr(date)) fail("测量日期无效");
+      if (date > today) fail("测量日期不能是未来");
+      if (ctx.baby.birthDate && date < ctx.baby.birthDate.slice(0, 10)) fail("测量日期不能早于出生日期");
       const weightKg = optionalNumber((params as any).weightKg, 0.5, 50, "体重kg");
       const heightCm = optionalNumber((params as any).heightCm, 20, 150, "身长cm");
       const headCircumferenceCm = optionalNumber((params as any).headCircumferenceCm, 20, 60, "头围cm");
@@ -58,20 +59,7 @@ export function makeRecordGrowthTool(ctx: {
           notes: typeof params.notes === "string" ? params.notes.trim() : null,
         });
 
-        let newId = `growth_${Date.now()}`;
-        if (ctx.accessToken) {
-          try {
-            const res = await growdeskFetch<{ id: string }>(
-              `/api/v1/babies/${ctx.baby.id}/growth-measurements`,
-              {
-                method: "POST",
-                accessToken: ctx.accessToken,
-                body: payload,
-              }
-            );
-            if (res.data?.id) newId = res.data.id;
-          } catch {}
-        }
+        const newId = await saveCloudRecord(ctx, "growth-measurements", payload);
         return ok(
           `已记录生长 ${date}${weightKg != null ? ` 体重${weightKg}kg` : ""}${heightCm != null ? ` 身长${heightCm}cm` : ""}${headCircumferenceCm != null ? ` 头围${headCircumferenceCm}cm` : ""}${percentile != null ? ` 约P${percentile}` : ""}`,
           { id: newId, recordId: newId, percentile }

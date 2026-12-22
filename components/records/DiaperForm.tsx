@@ -9,7 +9,7 @@ import { SegmentControl } from "@/components/ui/SegmentControl";
 import { FormSection } from "@/components/ui/FormSection";
 import { QuickAiButton } from "@/components/ui/QuickAiButton";
 import { VoiceConfirmEntry } from "@/components/ui/VoiceConfirmEntry";
-import { localTimeToUtcIso, getLocalDateStr, getLocalTimeStr } from "@/lib/date";
+import { localTimeToUtcIso, getLocalDateStr, getLocalTimeStr, isValidDateStr } from "@/lib/date";
 import type { DiaperType, PoopColor, PoopConsistency, DiaperRecord } from "@/types";
 
 const diaperTypes: { value: DiaperType; label: string; emoji: string }[] = [
@@ -83,6 +83,7 @@ export function DiaperForm({
     return initialData?.notes || "";
   });
 
+  const [date, setDate] = useState(() => getLocalDateStr(initialData?.timestamp ? new Date(initialData.timestamp) : new Date()));
   const [time, setTime] = useState<string>(() => {
     if (initialData?.timestamp) {
       const hhmm = isoToLocalHHMM(initialData.timestamp);
@@ -93,22 +94,20 @@ export function DiaperForm({
 
   const showPoopFields = diaperType === "poop" || diaperType === "both";
 
+  const validTime = isValidDateStr(date) && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time);
   const handleFormSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
 
-    let timestamp: string;
-    if (isEdit && initialData?.timestamp) {
-      const origDateStr = getLocalDateStr(new Date(initialData.timestamp));
-      timestamp = new Date(`${origDateStr}T${time}:00+08:00`).toISOString();
-    } else {
-      timestamp = localTimeToUtcIso(time);
-    }
+    if (saving || !validTime) return;
+    const original = initialData?.timestamp;
+    const unchanged = original && date === getLocalDateStr(new Date(original)) && time === isoToLocalHHMM(original);
+    const timestamp = unchanged ? original : localTimeToUtcIso(time, date);
 
     await onSubmit({
       type: diaperType,
       poopColor: showPoopFields ? selectedColor : null,
       poopConsistency: showPoopFields ? selectedConsistency : null,
-      notes: notes.trim() || undefined,
+      notes: notes.trim() || (isEdit ? "" : undefined),
       timestamp,
     });
   };
@@ -136,6 +135,7 @@ export function DiaperForm({
 
       {/* Time */}
       <FormSection title="记录时间">
+          <CuteInput type="date" value={date} onChange={e => { setDate(e.target.value); }} />
         <CuteInput type="time" value={time} onChange={(e) => setTime(e.target.value)} />
       </FormSection>
 
@@ -221,7 +221,7 @@ export function DiaperForm({
           type="submit"
           fullWidth={!isEdit}
           size="lg"
-          disabled={saving}
+          disabled={saving || !validTime}
           className={`flex items-center justify-center gap-2 ${isEdit ? "flex-1" : ""}`}
         >
           <CheckCircle2 size={18} />

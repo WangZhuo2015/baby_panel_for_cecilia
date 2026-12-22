@@ -71,6 +71,8 @@ export default function FoodPage() {
 
   useEffect(() => {
     loadData();
+    window.addEventListener("baby:food-plans-updated", loadData);
+    return () => window.removeEventListener("baby:food-plans-updated", loadData);
   }, [loadData, baby?.id, user?.id]);
 
   // Auto-refresh when tab becomes visible
@@ -85,7 +87,8 @@ export default function FoodPage() {
   }, [loadData]);
 
   // Get food plan for selected date
-  const todayFoodPlan = foodPlans?.find((plan) => plan.date === selectedDate);
+  const todayFoodPlan = foodPlans?.filter(plan => plan.date === selectedDate)
+    .sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""))[0];
   // Filter food log records for selected date
   const dateFoodLogs = (foodLogRecords || []).filter((record) => record.date === selectedDate);
 

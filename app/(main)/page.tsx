@@ -1,4 +1,5 @@
 "use client";
+import { recordScopeKey } from "@/lib/record-scope";
 import { LlmModelLabel } from "@/components/ui/LlmModelLabel";
 
 import { useEffect, useState } from "react";
@@ -25,6 +26,7 @@ import {
   FileText,
   MessageSquare,
   BookOpen,
+  Pill,
 } from "lucide-react";
 import type { TimelineEntry } from "@/types";
 import { useBabyStore } from "@/stores/useBabyStore";
@@ -83,7 +85,9 @@ function NotificationBell() {
 export default function HomePage() {
   const router = useRouter();
 
+  const scope = useBabyStore(recordScopeKey);
   const user = useBabyStore((s) => s.user);
+  const family = useBabyStore((s) => s.family);
   const baby = useBabyStore((s) => s.baby);
   const dailySummary = useBabyStore((s) => s.dailySummary);
   const aiDailySummary = useBabyStore((s) => s.aiDailySummary);
@@ -208,7 +212,7 @@ export default function HomePage() {
   useEffect(() => {
     const checkLiveSleep = () => {
       try {
-        const stored = localStorage.getItem("baby_active_sleep_start");
+        const stored = scope ? localStorage.getItem("baby_active_sleep_start:" + scope) : null;
         setLiveSleepStart(stored);
         if (stored && !Number.isNaN(new Date(stored).getTime())) {
           setLiveSleepElapsed(formatElapsedDuration(stored).shortText);
@@ -229,7 +233,7 @@ export default function HomePage() {
       window.removeEventListener("baby:sleep-timer-updated", handleTimerUpdate);
       window.removeEventListener("storage", handleTimerUpdate);
     };
-  }, []);
+  }, [scope]);
 
   const handleRefreshAi = async () => {
     setAiLoading(true);
@@ -294,16 +298,19 @@ export default function HomePage() {
         <CuteCard className="p-6">
           <p className="text-lg font-bold text-text-primary mb-1">欢迎使用宝宝成长工作台</p>
           <p className="text-sm text-text-secondary mb-5">
-            {user ? "先完善宝宝信息，开始记录日常与生长发育" : "登录或注册账号，与家庭成员共同记录宝宝成长"}
+            {user ? (family ? "可以添加宝宝，或请宝宝管理员授权访问已有档案。" : "请先创建家庭或加入家人的家庭。") : "登录或注册账号，与家庭成员共同记录宝宝成长"}
           </p>
           {user ? (
-            <CuteButton
-              onClick={() => router.push("/onboarding")}
-              size="lg"
-              fullWidth
-            >
-              立即设置宝宝信息
-            </CuteButton>
+            <div className="space-y-2">
+              {family && (
+                <CuteButton onClick={() => router.push("/onboarding")} size="lg" fullWidth>
+                  立即设置宝宝信息
+                </CuteButton>
+              )}
+              <CuteButton onClick={() => router.push("/family")} variant={family ? "secondary" : "primary"} fullWidth>
+                {family ? "家庭管理" : "创建或加入家庭"}
+              </CuteButton>
+            </div>
           ) : (
             <div className="flex flex-col gap-2 w-full max-w-xs mx-auto">
               <CuteButton
@@ -408,9 +415,9 @@ export default function HomePage() {
           </button>
           <button
             onClick={() => router.push("/family")}
-            aria-label="家庭共享"
+            aria-label="家庭管理"
             className="w-9 h-9 rounded-full bg-white shadow-soft flex items-center justify-center btn-press text-text-secondary hover:text-primary relative cursor-pointer"
-            title="家庭成员与邀请码"
+            title="家庭管理与邀请码"
           >
             <Users size={16} />
           </button>
@@ -568,11 +575,12 @@ export default function HomePage() {
           {/* Quick Action Grid */}
           <div>
             <div className="flex items-center justify-between mb-2 px-1"><h3 className="text-xs font-bold text-text-secondary uppercase tracking-wider">快捷记录</h3><button className="text-xs font-bold text-primary inline-flex items-center gap-1" onClick={() => router.push("/dashboard")}>奶量与照护趋势 <ChevronRight size={14} /></button></div>
-            <div className="grid grid-cols-3 sm:grid-cols-6 lg:grid-cols-3 gap-2">
+            <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
               <QuickActionCard icon={<Droplets size={22} />} label="记喂奶" color="#8DCBFF" onClick={() => handleQuickRecord("feeding", "/records/feeding")} />
               <QuickActionCard icon={<Moon size={22} />} label="记睡眠" color="#B98AF5" onClick={() => handleQuickRecord("sleep", "/records/sleep")} />
               <QuickActionCard icon={<Wind size={22} />} label="换尿布" color="#78DDB5" onClick={() => handleQuickRecord("diaper", "/records/diaper")} />
               <QuickActionCard icon={<UtensilsCrossed size={22} />} label="吃辅食" color="#FFB38A" onClick={() => handleQuickRecord("food", "/food/log")} />
+              <QuickActionCard icon={<Pill size={22} />} label="用药记录" color="#BA7BB4" href="/health/medication" />
               <QuickActionCard icon={<FileText size={22} />} label="每日总结" color="#FF6F9F" onClick={() => router.push(`/daily-summary?date=${getLocalDateStr()}`)} />
               <QuickActionCard icon={<Star size={22} />} label="发育里程" color="#B98AF5" onClick={() => router.push("/development")} />
             </div>

@@ -166,6 +166,7 @@ export interface FeedingGuideline {
 
 export interface FoodPlan {
   id: string;
+  createdAt?: string;
   date: string;
   name: string;
   tags: string[];
@@ -447,7 +448,7 @@ export interface TimelineEntry {
   version?: string;
   baseVersion?: string;
   time: string;
-  type: 'feeding' | 'sleep' | 'diaper' | 'food' | 'supplement';
+  type: 'feeding' | 'sleep' | 'diaper' | 'food' | 'supplement' | 'medication';
   title: string;
   detail?: string;
   icon: string;

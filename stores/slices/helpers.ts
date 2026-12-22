@@ -9,6 +9,16 @@ export const markFetched = _markFetched;
 export const invalidateCache = _invalidateCache;
 export const dedup = _dedup;
 
+// These lists share one visible slot per resource. Switching the query must
+// retire both its previous freshness marker and any pending response.
+const visibleKeys = new Map<string, string>();
+export function selectView(key: string) {
+  const resource = key.split(":")[0];
+  const previous = visibleKeys.get(resource);
+  if (previous && previous !== key) invalidateCache(previous);
+  visibleKeys.set(resource, key);
+}
+
 // For slices that want isolated cache in tests
 export const createSliceCache = createCache;
 

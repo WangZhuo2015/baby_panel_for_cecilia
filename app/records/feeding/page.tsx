@@ -1,4 +1,6 @@
 "use client";
+import { QueuedRecordError } from "@/lib/outbox";
+import { clearNursingTimer, recordScopeKey } from "@/lib/record-scope";
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
@@ -15,6 +17,7 @@ export default function FeedingRecordPage() {
   const fetchFeedingRecords = useBabyStore((s) => s.fetchFeedingRecords);
   const identityReady = useRecordIdentityReady();
 
+  const scope = useBabyStore(recordScopeKey);
   const [saving, setSaving] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -29,14 +32,20 @@ export default function FeedingRecordPage() {
   };
 
   const handleSubmit = async (data: any) => {
+    if (saving || !scope) return;
     setSaving(true);
     try {
       await addFeedingRecord(data);
+      clearNursingTimer(scope, data.type);
       showToast("喂养记录已保存 ✨");
       setTimeout(() => router.push("/"), 500);
     } catch (err: any) {
       showToast(err?.message || "保存失败，请重试");
-    } finally {
+      if (err instanceof QueuedRecordError) {
+        clearNursingTimer(scope, data.type);
+        router.push("/");
+        return;
+      }
       setSaving(false);
     }
   };
@@ -51,7 +60,7 @@ export default function FeedingRecordPage() {
       />
 
       <div className="mt-3">
-        <FeedingForm
+        <FeedingForm key={scope}
           mode="create"
           onSubmit={handleSubmit}
           saving={saving || !identityReady}

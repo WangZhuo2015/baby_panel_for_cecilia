@@ -6,7 +6,7 @@ import { creationFamilyId, loadWebBaby } from "./bridge-identity";
 import { BridgeError, requireData, bridgeErrorResponse, pathId } from "./bridge-protocol";
 import { validateUploadedImage } from "@/lib/upload";
 
-export async function uploadAttachment(request: Request, purpose: "avatar" | "medical_report") {
+export async function uploadAttachment(request: Request, purpose: "avatar" | "medical_report" | "ai_input") {
   try {
     const csrf = verifyBffCsrf(request); if (csrf) return csrf;
     const session = await resolveBffSession(request);
@@ -19,7 +19,7 @@ export async function uploadAttachment(request: Request, purpose: "avatar" | "me
     if (!checked.valid) throw new BridgeError(400, "INVALID_FILE", checked.error || "图片格式不支持");
     const babyId = form.get("babyId");
     const baby = babyId ? await loadWebBaby(growdeskFetch, session.accessToken, babyId) : null;
-    if (purpose === "medical_report" && !baby) throw new BridgeError(400, "BABY_REQUIRED", "请选择宝宝后再上传");
+    if (purpose !== "avatar" && !baby) throw new BridgeError(400, "BABY_REQUIRED", "请选择宝宝后再上传");
     const familyId = baby?.familyId || await creationFamilyId(growdeskFetch, session.accessToken, form.get("familyId") || undefined);
     const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
     const mimeType = ({ ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".heic": "image/heic" } as Record<string, string>)[checked.ext || ".jpg"] || file.type;

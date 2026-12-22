@@ -136,3 +136,24 @@ test("single writes use a stable canonical idempotency header for the same MCP r
   assert.match(headers[0]["Idempotency-Key"], /^mcp_[a-f0-9]{64}$/);
   assert.equal(headers[0]["X-Request-ID"], "test-request-1");
 });
+
+test("explicit medication keys replay across MCP requests with independent request IDs", async () => {
+  const { calls, fetch } = makeTransport();
+  const path = "/api/v1/babies/test-baby/medication-records";
+  const write = (clientId: string, requestId: string, key?: string) => withMcpRequestContext({ clientId, requestId }, () => fetch(path, {
+    method: "POST",
+    accessToken: "test_mcp_bearer",
+    idempotencyKey: key,
+    idempotencyScope: "operation",
+  }));
+  await write("test-client-a", "request-1", "test-dose");
+  await write("test-client-a", "request-2", "test-dose");
+  await write("test-client-b", "request-2", "test-dose");
+  await write("test-client-a", "request-1");
+  await write("test-client-a", "request-2");
+  const headers = calls.map((call) => (call.options.body as McpBridgeRequest).headers!);
+  assert.equal(headers[0]["Idempotency-Key"], headers[1]["Idempotency-Key"]);
+  assert.notEqual(headers[0]["Idempotency-Key"], headers[2]["Idempotency-Key"]);
+  assert.notEqual(headers[3]["Idempotency-Key"], headers[4]["Idempotency-Key"]);
+  assert.equal(headers[1]["X-Request-ID"], "request-2");
+});

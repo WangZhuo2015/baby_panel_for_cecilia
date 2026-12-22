@@ -1,4 +1,5 @@
-import { BridgeError, wireVersion } from "./bridge-protocol";
+import { BridgeError, calendarDate, wireVersion } from "./bridge-protocol";
+import { getLocalDateStr } from "../date";
 if (typeof window !== "undefined") {
   throw new Error("This module can only be loaded on the server.");
 }
@@ -52,7 +53,7 @@ function attachmentId(value: unknown): string {
 
 export function toGrowDeskMedicalCreatePayload(body: Record<string, unknown>) {
   const title = String(body.title || "").trim().slice(0, 100);
-  const reportDate = String(body.date || body.reportDate || new Date().toISOString().slice(0, 10)).trim();
+  const reportDate = calendarDate(body.date ?? body.reportDate ?? getLocalDateStr());
 
   const hospital = body.hospital ? String(body.hospital).trim().slice(0, 100) : null;
   const department = body.category ? String(body.category).trim().slice(0, 100) : (body.department ? String(body.department).trim().slice(0, 100) : null);
@@ -88,8 +89,8 @@ export function toGrowDeskMedicalUpdatePayload(body: Record<string, unknown>) {
   if (body.title) {
     payload.title = String(body.title).trim().slice(0, 100);
   }
-  if (body.date || body.reportDate) {
-    payload.reportDate = String(body.date || body.reportDate).trim();
+  if (body.date !== undefined || body.reportDate !== undefined) {
+    payload.reportDate = calendarDate(body.date ?? body.reportDate);
   }
   if (body.hospital !== undefined) {
     payload.hospital = body.hospital ? String(body.hospital).trim().slice(0, 100) : null;

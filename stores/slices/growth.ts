@@ -1,6 +1,8 @@
 "use client";
+import { verifiedOutboxIdentity } from "./records";
+import { selectView } from "./helpers";
 import { recordWriteContext } from "@/lib/growdesk/record-write-context";
-import { enqueueOutbox, isRetryableSubmitError } from "@/lib/outbox";
+import { QueuedRecordError, enqueueOutbox, isRetryableSubmitError } from "@/lib/outbox";
 import { isFresh, markFetched, invalidateCache, dedup, toQuery } from "./helpers";
 import { request, isAuthError, GROWDESK_EXTENDED_REPRESENTATION_HEADERS } from "./helpers";
 import { _fetchedAt } from "./helpers";
@@ -76,14 +78,16 @@ export const createGrowthSlice = (set: any, get: any): GrowthSlice => ({
     const babyId = get().baby?.id;
     if (!babyId) return;
     const key = `growthMeasurements:${babyId || ''}`;
+    selectView(key);
     if (!force && get().growthMeasurements.length > 0 && isFresh(key)) return;
     if (force) invalidateCache(key);
-    return dedup(key, async () => {
+    return dedup(key, async (current) => {
       try {
         const query = toQuery({ babyId });
         const data = await request<GrowthMeasurement[]>(`/api/growth${query}`, {
           headers: GROWDESK_EXTENDED_REPRESENTATION_HEADERS,
         });
+        if (!current()) return;
         if (get().baby?.id === babyId) {
           set({ growthMeasurements: data || [] });
           markFetched(key);
@@ -100,14 +104,16 @@ export const createGrowthSlice = (set: any, get: any): GrowthSlice => ({
     const babyId = get().baby?.id;
     if (!babyId) return;
     const key = `medicalReports:${babyId || ''}:${category || ''}`;
+    selectView(key);
     if (!force && get().medicalReports.length > 0 && isFresh(key)) return;
     if (force) invalidateCache(key);
-    return dedup(key, async () => {
+    return dedup(key, async (current) => {
       try {
         const query = toQuery({ category: category && category !== "all" ? category : undefined, babyId });
         const data = await request<MedicalReport[]>(`/api/medical/reports${query}`, {
           headers: GROWDESK_EXTENDED_REPRESENTATION_HEADERS,
         });
+        if (!current()) return;
         if (get().baby?.id !== babyId) return;
         set({ medicalReports: data || [] });
         markFetched(key);
@@ -159,12 +165,14 @@ export const createGrowthSlice = (set: any, get: any): GrowthSlice => ({
     const babyId = get().baby?.id;
     if (!babyId) return;
     const key = `foodPlans:${babyId || ''}:${date || ''}`;
+    selectView(key);
     if (!force && isFresh(key)) return;
     if (force) invalidateCache(key);
-    return dedup(key, async () => {
+    return dedup(key, async (current) => {
       try {
         const params = toQuery({ babyId, date });
         const data = await request<FoodPlan[]>(`/api/food/plans${params}`);
+        if (!current()) return;
         if (get().baby?.id !== babyId) return;
         set({ foodPlans: data || [] });
         markFetched(key);
@@ -173,13 +181,19 @@ export const createGrowthSlice = (set: any, get: any): GrowthSlice => ({
   },
 
   fetchBooks: async (tab?: string, force?: boolean) => {
-    const key = `books:${get().family?.id || ''}:${tab || ''}`;
+    const familyId = get().family?.id;
+    const userId = get().user?.id;
+    if (!familyId || !userId) return;
+    const key = `books:${userId}:${familyId}:${tab || ''}`;
+    selectView(key);
     if (!force && get().books.length > 0 && isFresh(key)) return;
     if (force) invalidateCache(key);
-    return dedup(key, async () => {
+    return dedup(key, async (current) => {
       try {
-        const params = toQuery({ tab, familyId: get().family?.id });
+        const params = toQuery({ tab, familyId });
         const data = await request<Book[]>(`/api/books${params}`);
+        if (!current()) return;
+        if (get().user?.id !== userId || get().family?.id !== familyId) return;
         set({ books: data || [] });
         markFetched(key);
       } catch (e) { if (!isAuthError(e)) console.error("Failed to fetch books:", e); }
@@ -268,17 +282,25 @@ export const createGrowthSlice = (set: any, get: any): GrowthSlice => ({
   },
 
   fetchAiTips: async (force?: boolean) => {
-    if (!force && get().aiTips.length > 0 && !get().aiError && Date.now() - (_fetchedAt as any)['aiTips'] < 120_000) return;
-    if (force) invalidateCache('aiTips');
-    return dedup('aiTips', async () => {
+    const babyId = get().baby?.id;
+    const userId = get().user?.id;
+    if (!babyId || !userId) return;
+    const key = `aiTips:${userId}:${babyId}`;
+    const stale = () => get().user?.id !== userId || get().baby?.id !== babyId;
+    selectView(key);
+    if (!force && get().aiTips.length > 0 && !get().aiError && Date.now() - _fetchedAt[key] < 120_000) return;
+    if (force) invalidateCache(key);
+    return dedup(key, async (current) => {
       try {
         set({ aiError: null });
-        const res = await fetch("/api/ai/tips");
+        const res = await fetch(`/api/ai/tips${toQuery({ babyId })}`);
         const data = await res.json();
+        if (!current() || stale()) return;
         if (!res.ok) { set({ aiTips: [], aiError: data?.error || "AI 育儿建议服务暂时不可用" }); return; }
         set({ aiTips: Array.isArray(data) ? data : [], aiTipsModel: res.headers.get("X-LLM-Model") === null ? undefined : res.headers.get("X-LLM-Model") !== "none" ? { model: decodeURIComponent(res.headers.get("X-LLM-Model")!), provider: decodeURIComponent(res.headers.get("X-LLM-Provider") || "") } : null, aiError: null });
-        markFetched('aiTips');
+        markFetched(key);
       } catch (e: any) {
+        if (!current() || stale()) return;
         if (!isAuthError(e)) console.error("Failed to fetch AI tips:", e);
         set({ aiTips: [], aiError: e?.message || "AI 育儿建议连接失败" });
       }
@@ -288,7 +310,7 @@ export const createGrowthSlice = (set: any, get: any): GrowthSlice => ({
   addGrowthMeasurement: async (measurement) => {
     const clientId = crypto.randomUUID();
     const scope = get();
-    const babyId = scope.baby?.id;
+    const { babyId } = verifiedOutboxIdentity(get);
     const payload = { ...measurement, babyId, clientId };
     try {
       const newMeasurement = await request<GrowthMeasurement>("/api/growth", {
@@ -297,8 +319,9 @@ export const createGrowthSlice = (set: any, get: any): GrowthSlice => ({
         body: JSON.stringify(payload),
       });
       invalidateCache("growthMeasurements");
-      if (get().baby?.id !== babyId) return;
-      set((state: any) => ({ growthMeasurements: [...state.growthMeasurements, newMeasurement].sort((a: any,b:any)=> new Date(b.date).getTime()-new Date(a.date).getTime()) }));
+      if (get().baby?.id !== babyId || get().user?.id !== scope.user?.id || get().family?.id !== scope.family?.id) return;
+      if (!newMeasurement?.id || (newMeasurement.babyId && newMeasurement.babyId !== babyId)) throw new Error("生长记录回执无效");
+      set((state: any) => ({ growthMeasurements: [newMeasurement, ...state.growthMeasurements.filter((row: GrowthMeasurement) => row.id !== newMeasurement.id)].sort((a: any,b:any)=> new Date(b.date).getTime()-new Date(a.date).getTime()) }));
     } catch (e) {
       if (isRetryableSubmitError(e)) {
         await enqueueOutbox({
@@ -310,7 +333,7 @@ export const createGrowthSlice = (set: any, get: any): GrowthSlice => ({
           familyId: scope.family?.id,
           babyId,
         });
-        throw new Error("当前离线，记录已保存，联网后自动同步 ⏳");
+        throw new QueuedRecordError();
       }
       console.error("Failed to add growth measurement:", e); throw e;
     }
@@ -370,6 +393,9 @@ export const createGrowthSlice = (set: any, get: any): GrowthSlice => ({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...editablePatch,
+          ...Object.fromEntries(["weightKg", "heightCm", "headCircumferenceCm"]
+            .filter(key => Object.hasOwn(editablePatch, key) && editablePatch[key as keyof typeof editablePatch] === undefined)
+            .map(key => [key, null])),
           id,
           babyId,
           baseVersion: String(baseVersion),
@@ -418,11 +444,17 @@ export const createGrowthSlice = (set: any, get: any): GrowthSlice => ({
 
   addMedicalReport: async (report) => {
     try {
+      const babyId = get().baby?.id;
+      const userId = get().user?.id;
+      if (!userId || !babyId || (report.babyId && report.babyId !== babyId) ||
+        (get().selectedBabyId && get().selectedBabyId !== babyId)) throw new Error("请核对当前宝宝后再保存报告");
       const newReport = await request<MedicalReport>("/api/medical/reports", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...report, babyId: report.babyId ?? get().baby?.id, clientId: crypto.randomUUID() }),
+        body: JSON.stringify({ ...report, babyId, clientId: crypto.randomUUID() }),
       });
+      if (newReport.babyId !== babyId) throw new Error("报告与当前宝宝不匹配，请刷新核对");
+      if (get().user?.id !== userId || get().baby?.id !== babyId) return newReport;
       invalidateCache("medicalReports");
       if ((report as any).growthData) invalidateCache("growthMeasurements");
       set((state: any) => ({ medicalReports: [newReport, ...state.medicalReports.filter((r: any) => r.id !== newReport.id)] }));
@@ -443,7 +475,11 @@ export const createGrowthSlice = (set: any, get: any): GrowthSlice => ({
 
   updateBook: async (id, data) => {
     try {
+      const familyId = get().family?.id;
+      const userId = get().user?.id;
+      if (!userId || !familyId) throw new Error("请先选择家庭");
       const updated = await request<Book>(`/api/books/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...data, familyId: get().family?.id, baseVersion: get().books.find((b: Book) => b.id === id)?.version }) });
+      if (get().user?.id !== userId || get().family?.id !== familyId) return;
       set((state: any) => ({ books: state.books.map((b: any) => (b.id === id || (b as any).bookId === id ? { ...b, ...updated } : b)) }));
     } catch (e) { console.error("Failed to update book:", e); throw e; }
   },

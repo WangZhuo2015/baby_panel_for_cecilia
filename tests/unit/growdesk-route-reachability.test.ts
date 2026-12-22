@@ -31,3 +31,12 @@ test("conversation writes reject foreign origins before resolving a session or c
     else process.env.GROWDESK_ENABLED = previous;
   }
 });
+
+test("the Go proxy forwards the implemented medication methods", () => {
+  const route = "/api/records/medication";
+  for (const method of ["GET", "POST", "PUT", "DELETE"]) {
+    assert.equal(isBridgedMethod(route, method, "go"), true);
+    assert.equal(isBridgedMethod(route, method, "typescript"), false);
+  }
+  assert.equal(isBridgedMethod(route, "PATCH", "go"), false);
+});

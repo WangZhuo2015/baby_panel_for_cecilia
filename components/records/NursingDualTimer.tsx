@@ -1,4 +1,6 @@
 "use client";
+import { useBabyStore } from "@/stores/useBabyStore";
+import { recordScopeKey } from "@/lib/record-scope";
 
 import React, { useState, useEffect, useRef } from "react";
 import { Play, Pause, RotateCcw } from "lucide-react";
@@ -21,7 +23,6 @@ export interface NursingDualTimerProps {
  * Isolates 1s stopwatch interval ticks to this leaf component,
  * preventing expensive parent form re-renders on every second.
  */
-const NURSING_STORAGE_KEY = "baby_active_nursing_timer";
 
 export function NursingDualTimer({
   isEdit = false,
@@ -29,6 +30,8 @@ export function NursingDualTimer({
   initialRightMin,
   onChange,
 }: NursingDualTimerProps) {
+  const scope = useBabyStore(recordScopeKey);
+  const NURSING_STORAGE_KEY = "baby_active_nursing_timer:" + scope;
   const [activeSide, setActiveSide] = useState<"left" | "right" | null>(null);
   const [leftSec, setLeftSec] = useState<number>(() => Math.max(0, initialLeftMin * 60));
   const [rightSec, setRightSec] = useState<number>(() => Math.max(0, initialRightMin * 60));
@@ -42,7 +45,7 @@ export function NursingDualTimer({
 
   // Restore active timing state on mount (create mode only)
   useEffect(() => {
-    if (isEdit || typeof window === "undefined") return;
+    if (!scope || isEdit || typeof window === "undefined") return;
     try {
       const raw = localStorage.getItem(NURSING_STORAGE_KEY);
       if (!raw) return;
@@ -89,7 +92,7 @@ export function NursingDualTimer({
       // Pause
       setActiveSide(null);
       timingRef.current = { side: null, baseSec: 0, startAt: 0 };
-      if (!isEdit && typeof window !== "undefined") {
+      if (scope && !isEdit && typeof window !== "undefined") {
         try {
           localStorage.setItem(
             NURSING_STORAGE_KEY,
@@ -103,7 +106,7 @@ export function NursingDualTimer({
       const startAt = Date.now();
       timingRef.current = { side, baseSec, startAt };
       setActiveSide(side);
-      if (!isEdit && typeof window !== "undefined") {
+      if (scope && !isEdit && typeof window !== "undefined") {
         try {
           localStorage.setItem(
             NURSING_STORAGE_KEY,
@@ -125,7 +128,7 @@ export function NursingDualTimer({
       const now = Date.now();
       timingRef.current = { side: "left", baseSec: newSec, startAt: now };
     }
-    if (!isEdit && typeof window !== "undefined") {
+    if (scope && !isEdit && typeof window !== "undefined") {
       try {
         localStorage.setItem(
           NURSING_STORAGE_KEY,
@@ -148,7 +151,7 @@ export function NursingDualTimer({
       const now = Date.now();
       timingRef.current = { side: "right", baseSec: newSec, startAt: now };
     }
-    if (!isEdit && typeof window !== "undefined") {
+    if (scope && !isEdit && typeof window !== "undefined") {
       try {
         localStorage.setItem(
           NURSING_STORAGE_KEY,
@@ -178,7 +181,7 @@ export function NursingDualTimer({
       } else {
         setRightSec(current);
       }
-      if (!isEdit && typeof window !== "undefined") {
+      if (scope && !isEdit && typeof window !== "undefined") {
         try {
           localStorage.setItem(
             NURSING_STORAGE_KEY,
@@ -249,7 +252,7 @@ export function NursingDualTimer({
                 if (activeSide === "left") setActiveSide(null);
                 timingRef.current = { side: null, baseSec: 0, startAt: 0 };
                 setLeftSec(0);
-                if (!isEdit && typeof window !== "undefined") {
+                if (scope && !isEdit && typeof window !== "undefined") {
                   try {
                     localStorage.setItem(
                       NURSING_STORAGE_KEY,
@@ -341,7 +344,7 @@ export function NursingDualTimer({
                 if (activeSide === "right") setActiveSide(null);
                 timingRef.current = { side: null, baseSec: 0, startAt: 0 };
                 setRightSec(0);
-                if (!isEdit && typeof window !== "undefined") {
+                if (scope && !isEdit && typeof window !== "undefined") {
                   try {
                     localStorage.setItem(
                       NURSING_STORAGE_KEY,
