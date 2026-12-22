@@ -2,7 +2,7 @@
 import { useBabyStore } from "@/stores/useBabyStore";
 import { recordScopeKey } from "@/lib/record-scope";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   Moon,
   Sun,
@@ -12,6 +12,7 @@ import {
   Clock,
   Edit3,
 } from "lucide-react";
+import { NapDateDialog } from "./NapDateDialog";
 import { CuteButton } from "@/components/ui/CuteButton";
 import { CuteInput } from "@/components/ui/CuteInput";
 import { CuteCard } from "@/components/ui/CuteCard";
@@ -272,9 +273,15 @@ export function SleepForm({
   const interval = sleepCardInterval({ date, startTime, endTime });
   const durationText = interval ? `${Math.floor(interval.minutes / 60)}小时${interval.minutes % 60}分钟` : "--";
 
-  const handleFormSubmit = async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    if (!interval || saving) return;
+  const backdateDialog = useRef<HTMLDialogElement>(null);
+
+  const handleFormSubmit = async (confirmed = false) => {
+    if (!interval || saving || !scope) return;
+    if (!confirmed && !isEdit && !night && date < getLocalDateStr()) {
+      setDate(date);
+      backdateDialog.current?.showModal();
+      return;
+    }
 
     let finalNotes = notes.trim();
     const methodLabel = ASLEEP_METHODS.find((m) => m.id === fallingAsleepMethod)?.label;
@@ -710,6 +717,15 @@ export function SleepForm({
           />
         </div>
       </CuteCard>
+
+      {!isEdit && !night && interval && (
+        <NapDateDialog backdateDialog={backdateDialog} date={date}
+          startTime={startTime} endTime={endTime} interval={interval}
+          disabled={saving || !scope}
+          onToday={() => setDate(getLocalDateStr())}
+          onConfirm={() => handleFormSubmit(true)}
+        />
+      )}
 
       {/* Buttons */}
       <div className="pt-2 flex gap-3">

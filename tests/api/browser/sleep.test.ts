@@ -43,10 +43,10 @@ test("mobile sleep form saves naps today and night sleep across midnight", async
     await save.waitFor({ timeout: 45000 });
     assert.equal(await date.inputValue(), yesterday);
   }
-  async function submit(type: string, from: string, to: string) {
+  async function submit(type: string, from: string, to: string, button = save) {
     const [response] = await Promise.all([
       page.waitForResponse(r => r.url().includes("/api/records/sleep") && r.request().method() === "POST"),
-      save.click(),
+      button.click(),
     ]);
     assert.equal(response.status(), 201);
     const row = await response.json();
@@ -107,6 +107,52 @@ test("mobile sleep form saves naps today and night sleep across midnight", async
   await openForm();
   await submit("night", yesterday + "T21:30", today + "T07:00");
   t.diagnostic("night crosses midnight");
+  await openForm();
+  await day.click();
+  await start.fill("10:30");
+  await end.fill("11:00");
+  await date.fill(yesterday);
+  const dialog = page.getByRole("dialog", { name: "确认补录白天小睡？" });
+  let posts = 0;
+  page.on("request", r => {
+    if (r.url().includes("/api/records/sleep") && r.method() === "POST") posts++;
+  });
+  await save.click();
+  await dialog.waitFor();
+  assert.ok((await dialog.innerText()).includes(yesterday));
+  assert.ok((await dialog.innerText()).includes("10:30 – 11:00"));
+  await dialog.getByRole("button", { name: "取消" }).click();
+  assert.equal(await date.inputValue(), yesterday);
+  await save.click();
+  await dialog.getByRole("button", { name: /改为今天/ }).click();
+  assert.equal(await date.inputValue(), today);
+  assert.equal(await start.inputValue(), "10:30");
+  assert.equal(posts, 0);
+  const [conflict] = await Promise.all([
+    page.waitForResponse(r => r.url().includes("/api/records/sleep") && r.request().method() === "POST"),
+    save.click(),
+  ]);
+  assert.ok([400, 409].includes(conflict.status()));
+  assert.match((await conflict.json()).error, /重叠/);
+  await page.getByText(/重叠/).first().waitFor();
+  assert.equal(await end.inputValue(), "11:00");
+  await start.fill("10:50");
+  await submit("day", today + "T10:50", today + "T11:00");
+  t.diagnostic("cancel and change date do not write, overlaps blocked, touching intervals allowed");
+
+  await openForm();
+  await day.click();
+  await date.fill(manual);
+  await start.fill("12:30");
+  await end.fill("13:00");
+  await save.click();
+  await dialog.waitFor();
+  assert.equal(posts, 2);
+  await submit("day", manual + "T12:30", manual + "T13:00",
+    dialog.getByRole("button", { name: "仍按 " + manual + " 保存" }));
+  assert.equal(posts, 3);
+  t.diagnostic("confirmed older nap saved once on selected date");
+
   await openForm();
   await page.getByText("15分前", { exact: true }).click();
   await page.getByRole("button", { name: "修改", exact: true }).click();
