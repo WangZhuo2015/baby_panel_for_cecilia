@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { BridgeError, babyPayload, type BridgeFetch, type BridgeResult } from "../../lib/growdesk/bridge-protocol";
 import { dayBoundsInTimeZone, fetchLegacyRecordList, type DatedRecord } from "../../lib/growdesk/record-list";
 import { createIdentityEndpoints } from "../../lib/growdesk/bridge-endpoints";
-import { fetchRecordDetail, readJsonObject, requireWriteData } from "../../lib/growdesk/record-route-helpers";
+import { fetchRecordDetail, readJsonObject, requireDeleteReceipt, requireWriteData } from "../../lib/growdesk/record-route-helpers";
 
 const babyId = "test_baby_boundaries";
 const familyId = "test_family_boundaries";
@@ -191,3 +191,17 @@ for (const method of ["POST", "PUT"] as const) {
     assert.equal((await response.json()).gestationalDays, 0);
   });
 }
+
+test("sleep delete accepts both snapshot formats and rejects conflicting receipts", () => {
+  const id = "test_sleep_1";
+  const native = { id, entityType: "sleep", deleted: true, success: true, snapshotId: "test_snapshot_1" };
+  const check = (data: unknown) => requireDeleteReceipt(page(data), "sleep", id);
+  check(native);
+  check({ deletedId: id, entityType: "sleep" });
+  for (const bad of [
+    { id }, { ...native, id: "test_other" }, { ...native, deletedId: "test_other" },
+    { ...native, entityType: "feeding" }, { ...native, deleted: false },
+    { ...native, success: false }, { ...native, snapshotId: "" },
+    { deletedId: id, id: "test_other" }, { deletedId: id, success: false },
+  ]) assert.throws(() => check(bad), matches("UPSTREAM_INVALID_RESPONSE", 502));
+});
