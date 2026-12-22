@@ -66,7 +66,8 @@ export function requireDeleteReceipt(response: BridgeResult<unknown>, type: stri
   if ((!legacy && !native) || (data.deletedId !== undefined && !legacy)
       || (data.id !== undefined && data.id !== targetId)
       || (data.entityType !== undefined && data.entityType !== type)
-      || data.success === false || data.deleted === false) {
+      || (data.success !== undefined && data.success !== true)
+      || (data.deleted !== undefined && data.deleted !== true)) {
     throw new BridgeError(502, "UPSTREAM_INVALID_RESPONSE", "删除回执不匹配，请刷新核对");
   }
 }

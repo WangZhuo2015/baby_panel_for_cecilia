@@ -203,5 +203,6 @@ test("sleep delete accepts both snapshot formats and rejects conflicting receipt
     { ...native, entityType: "feeding" }, { ...native, deleted: false },
     { ...native, success: false }, { ...native, snapshotId: "" },
     { deletedId: id, id: "test_other" }, { deletedId: id, success: false },
+    { deletedId: id, success: "false" }, { deletedId: id, deleted: 0 },
   ]) assert.throws(() => check(bad), matches("UPSTREAM_INVALID_RESPONSE", 502));
 });
