@@ -54,7 +54,7 @@ import { type GrowDeskGrowthRecord } from "@/lib/growdesk/growth-compat";
 import { fromGrowDeskTimelineResponse } from "@/lib/growdesk/timeline-compat";
 import { getFeedingEffectiveMl } from "@/lib/nutrition/breastmilk";
 import { familyDayBounds, sleepMinutesInDay, fetchLegacyRecordList } from "@/lib/growdesk/record-list";
-import { latestRecordOnDate, recordPath, requireWriteData } from "@/lib/growdesk/record-route-helpers";
+import { latestRecordOnDate, recordPath, requireDeleteReceipt, requireWriteData } from "@/lib/growdesk/record-route-helpers";
 import { appendRecipe, createRecipe, listRecipes } from "@/lib/growdesk/food-plan-history";
 import { foodPlanWriteBody, readGrowDeskFoodPlan } from "@/lib/growdesk/food-plan-state";
 import { fromGrowDeskBook } from "@/lib/growdesk/book-compat";
@@ -2869,7 +2869,7 @@ export function createMcpServer(principal: UserPrincipal, options?: { accessToke
             idempotencyKey: clientId,
             body: baseVersion === undefined ? {} : { baseVersion: String(baseVersion) },
           });
-          if (requireWriteData(delRes, `Failed to delete ${type} record`).deletedId !== targetId) throw new BridgeError(502, "UPSTREAM_INVALID_RESPONSE", "删除回执不匹配，请刷新核对");
+          requireDeleteReceipt(delRes, type, targetId);
 
           const data = {
             success: true,
@@ -3714,7 +3714,7 @@ export function createMcpServer(principal: UserPrincipal, options?: { accessToke
               idempotencyKey: clientId,
               body: baseVersion === undefined ? {} : { baseVersion: String(baseVersion) },
             });
-            if (requireWriteData(deleteRes, `Failed to delete ${type} record`).deletedId !== targetId) throw new BridgeError(502, "UPSTREAM_INVALID_RESPONSE", "删除回执不匹配，请刷新核对");
+            requireDeleteReceipt(deleteRes, type, targetId);
             messages.push(`🗑️ 已成功删除 ${type} 记录 (ID: ${targetId})，系统已自动备份安全快照，随时可撤销恢复。`);
           }
 
