@@ -1,0 +1,317 @@
+diff --git a/app/(main)/settings/page.tsx b/app/(main)/settings/page.tsx
+--- a/app/(main)/settings/page.tsx
++++ b/app/(main)/settings/page.tsx
+@@ -3,6 +3,7 @@
+ import { useModelSettingsAccess } from "@/components/ui/modelSettingsAccess";
+ import { useEffect } from "react";
+ import { ChatGPTPlanControls } from "@/components/ui/ChatGPTPlanControls";
++import { ChatEffortSetting } from "@/components/ui/ChatEffortSetting";
+ import { ThemeToggle } from "@/components/ui/ThemeToggle";
+ import { useBabyStore } from "@/stores/useBabyStore";
+ 
+@@ -48,6 +49,8 @@
+         </section>
+       ) : null}
+ 
++      {!authLoading && user && !showSettings && <ChatEffortSetting key={user.id} userId={user.id} />}
++
+       {showSettings && (
+         <section id="ai-models" aria-labelledby="ai-models-title" className="scroll-mt-5 rounded-2xl border border-primary/15 bg-card p-4 shadow-soft sm:p-5">
+           <div className="mb-4">
+diff --git a/app/api/ai/preferences/route.ts b/app/api/ai/preferences/route.ts
+--- a/app/api/ai/preferences/route.ts
++++ b/app/api/ai/preferences/route.ts
+@@ -3,6 +3,7 @@
+ import { requireAuth } from "@/lib/api-helpers";
+ import { GROWDESK_CONFIG } from "@/lib/config";
+ import {
++  chatEffortPreference,
+   getDefaultLlmModelInfo,
+   getLlmPreferences,
+   getLlmProfileCatalog,
+@@ -15,6 +16,10 @@
+ 
+ export const runtime = "nodejs";
+ export const dynamic = "force-dynamic";
++
++function effortOnly(request: Request) {
++  return new URL(request.url).searchParams.get("scope") === "chat-effort";
++}
+ 
+ type PrincipalResult =
+   | { userId: string; accessToken?: string }
+@@ -31,14 +36,14 @@
+       return { errorResponse: NextResponse.json({ error: "请先登录", code: "UNAUTHORIZED" }, { status: 401 }) };
+     }
+     const denied = denyModelSettings(session.user);
+-    if (denied) return { errorResponse: denied };
++    if (denied && !effortOnly(request)) return { errorResponse: denied };
+     return { userId: session.user.id, accessToken: session.accessToken };
+   }
+ 
+   const auth = await requireAuth(request);
+   if (auth.errorResponse) return { errorResponse: auth.errorResponse };
+   const denied = denyModelSettings(auth.user);
+-  if (denied) return { errorResponse: denied };
++  if (denied && !effortOnly(request)) return { errorResponse: denied };
+   return { userId: auth.user.id };
+ }
+ 
+@@ -60,6 +65,7 @@
+   try {
+     const auth = await principal(request, false);
+     if ("errorResponse" in auth) return auth.errorResponse;
++    if (effortOnly(request)) return effortResponse(request, auth);
+     const preferences = await getLlmPreferences(auth.userId, auth.accessToken);
+     return NextResponse.json(
+       {
+@@ -106,6 +112,7 @@
+       );
+     }
+ 
++    if (effortOnly(request)) return effortResponse(request, auth, body);
+     const selection = await saveLlmPreference(auth.userId, body, auth.accessToken);
+     return NextResponse.json(
+       { data: selection },
+@@ -115,3 +122,17 @@
+     return errorResponse(error);
+   }
+ }
++
++async function effortResponse(request: Request, auth: { userId: string; accessToken?: string }, body?: unknown) {
++  const headers = { "Cache-Control": "no-store" };
++  // Prevent a stale tab from updating a different account after a cookie change.
++  if (request.headers.get("x-expected-user") !== auth.userId) {
++    return NextResponse.json({ error: "账号已切换，请刷新页面" }, { status: 409, headers });
++  }
++  try {
++    const data = await chatEffortPreference(auth.userId, auth.accessToken, body);
++    return NextResponse.json({ data }, { headers });
++  } catch (error) {
++    return errorResponse(error);
++  }
++}
+diff --git a/components/navigation/BottomNav.tsx b/components/navigation/BottomNav.tsx
+--- a/components/navigation/BottomNav.tsx
++++ b/components/navigation/BottomNav.tsx
+@@ -1,6 +1,6 @@
+ "use client";
+ 
+-import { useModelSettingsAccess } from "@/components/ui/modelSettingsAccess";
++import { useBabyStore } from "@/stores/useBabyStore";
+ import Link from "next/link";
+ import { usePathname } from "next/navigation";
+ import { Home, TrendingUp, UtensilsCrossed, ShieldCheck, Sparkles, Settings } from "lucide-react";
+@@ -19,7 +19,7 @@
+ 
+ export function BottomNav() {
+   const pathname = usePathname();
+-  const showSettings = useModelSettingsAccess();
++  const showSettings = useBabyStore((state) => !state.authLoading && Boolean(state.user));
+ 
+   const isActive = (path: string) => {
+     if (path === "/") return pathname === "/" || pathname === "/today";
+diff --git a/components/navigation/DesktopSidebar.tsx b/components/navigation/DesktopSidebar.tsx
+--- a/components/navigation/DesktopSidebar.tsx
++++ b/components/navigation/DesktopSidebar.tsx
+@@ -1,7 +1,6 @@
+ "use client";
+ 
+ import React from "react";
+-import { useModelSettingsAccess } from "@/components/ui/modelSettingsAccess";
+ import Link from "next/link";
+ import { usePathname, useRouter } from "next/navigation";
+ import {
+@@ -62,7 +61,7 @@
+ 
+ export function DesktopSidebar() {
+   const pathname = usePathname();
+-  const showSettings = useModelSettingsAccess();
++  const showSettings = useBabyStore((state) => !state.authLoading && Boolean(state.user));
+   const router = useRouter();
+   const baby = useBabyStore((s) => s.baby);
+   const age = baby ? calculateAge(baby.birthDate) : { label: "0月0天" };
+diff --git a/components/ui/ChatEffortSetting.tsx b/components/ui/ChatEffortSetting.tsx
+new file mode 100644
+--- /dev/null
++++ b/components/ui/ChatEffortSetting.tsx
+@@ -0,0 +1,60 @@
++"use client";
++
++import { useEffect, useState } from "react";
++
++async function requestEffort(userId: string, signal: AbortSignal, value?: string) {
++  const response = await fetch("/api/ai/preferences?scope=chat-effort", {
++    signal, cache: "no-store", credentials: "same-origin",
++    headers: { "Content-Type": "application/json", "X-Expected-User": userId },
++    ...(value !== undefined ? { method: "PUT", body: JSON.stringify({ reasoningEffort: value || null }) } : {}),
++  });
++  const result = await response.json();
++  if (!response.ok) throw new Error(response.status === 409 ? result.error : "无法更新推理强度，请刷新后重试。");
++  return result.data.reasoningEffort ?? "";
++}
++
++export function ChatEffortSetting({ userId }: { userId: string }) {
++  const [value, setValue] = useState<string>();
++  const [saving, setSaving] = useState(false);
++  const [status, setStatus] = useState("");
++  const [controller, setController] = useState<AbortController>();
++  useEffect(() => {
++    const request = new AbortController();
++    setController(request);
++    requestEffort(userId, request.signal).then(setValue).catch(error => {
++      if (!request.signal.aborted) setStatus(error.message);
++    });
++    return () => request.abort();
++  }, [userId]);
++
++  async function save(next: string) {
++    if (!controller || saving) return;
++    setSaving(true);
++    setStatus("");
++    try {
++      setValue(await requestEffort(userId, controller.signal, next));
++      setStatus("已保存，下次聊天生效。");
++    } catch (error) {
++      if (!controller.signal.aborted) setStatus(error instanceof Error ? error.message : "保存失败");
++    } finally {
++      setSaving(false);
++    }
++  }
++
++  return <section className="rounded-2xl border border-primary/15 bg-card p-4 shadow-soft sm:p-5">
++    <label className="flex flex-wrap items-center justify-between gap-2 font-semibold">
++      AI 聊天推理强度
++      <select className="rounded-lg border bg-card p-2 text-sm" value={value ?? ""}
++        disabled={value === undefined || saving} onChange={e => void save(e.target.value)}>
++        <option value="">默认（极高）</option>
++        <option value="low">低 · 更快</option>
++        <option value="medium">中</option>
++        <option value="high">高</option>
++        <option value="xhigh">极高</option>
++        <option value="max">最高</option>
++      </select>
++    </label>
++    <p className="mt-2 text-sm text-text-secondary">仅影响你自己的聊天。强度越高，回复通常越慢。</p>
++    <p className="text-sm text-text-secondary" role="status">{saving ? "保存中…" : status || (value === undefined ? "读取中…" : "")}</p>
++  </section>;
++}
+diff --git a/lib/llm-preferences.ts b/lib/llm-preferences.ts
+--- a/lib/llm-preferences.ts
++++ b/lib/llm-preferences.ts
+@@ -396,3 +396,27 @@
+   }));
+   return parseSelection(data);
+ }
++
++/** Only the effort crosses the browser boundary. The model is resolved from the session owner's settings. */
++export async function chatEffortPreference(owner: string, accessToken?: string, body?: unknown) {
++  if (body !== undefined && (!isRecord(body) || Object.keys(body).join() !== "reasoningEffort" ||
++      (body.reasoningEffort !== null && !GPT_EFFORTS.some(value => value === body.reasoningEffort)))) {
++    throw new LlmPreferenceError(400, "invalid_effort", "请仅提交有效的聊天推理强度");
++  }
++  const active = await getFeatureLlmSelection(owner, "chat", accessToken) ?? getDefaultFeatureLlmSelection("chat");
++  if (active.source !== "api" || active.profileId !== OPENAI_OFFICIAL_PROFILE_ID) {
++    throw new LlmPreferenceError(409, "llm_effort_unavailable", "当前聊天模型不支持调整推理强度");
++  }
++  await validateLlmSelection(owner, active);
++  if (body === undefined) return { reasoningEffort: active.reasoningEffort ?? null };
++  const reasoningEffort = body.reasoningEffort as GptEffort | null;
++  const saved = usesSharedPreferences(accessToken)
++    ? parseSelection(requireData(await growdeskFetch<LlmSelection>("/api/v1/web/ai/preferences", {
++        method: "PUT", accessToken: requireSharedToken(accessToken), body: { feature: "chat", reasoningEffort },
++      })))
++    : await localStore().set(owner, { ...active, reasoningEffort }, true);
++  if (saved.feature !== "chat" || (saved.reasoningEffort ?? null) !== reasoningEffort) {
++    throw new LlmPreferenceError(409, "llm_effort_changed", "推理强度未保存，请刷新重试");
++  }
++  return { reasoningEffort };
++}
+diff --git a/tests/unit/llm-preferences-route.test.ts b/tests/unit/llm-preferences-route.test.ts
+--- a/tests/unit/llm-preferences-route.test.ts
++++ b/tests/unit/llm-preferences-route.test.ts
+@@ -154,3 +154,14 @@
+   assert.equal(write.status, 403);
+   assert.deepEqual(calls, [["bff"], ["csrf"], ["bff"]]);
+ });
++
++test("chat effort scope rejects stale account after a session switch", async () => {
++  const { route, calls } = preferencesRoute({ username: "test_other" });
++  const url = "https://test.invalid/api/ai/preferences?scope=chat-effort";
++  const headers = { "x-expected-user": "test_previous_user", "content-type": "application/json" };
++  assert.equal((await route.GET(new Request(url, { headers }))).status, 409);
++  assert.equal((await route.PUT(new Request(url, {
++    method: "PUT", headers, body: JSON.stringify({ reasoningEffort: "max" }),
++  }))).status, 409);
++  assert.deepEqual(calls, [["bff"], ["csrf"], ["bff"]]);
++});
+diff --git a/tests/unit/llm-preferences.test.ts b/tests/unit/llm-preferences.test.ts
+--- a/tests/unit/llm-preferences.test.ts
++++ b/tests/unit/llm-preferences.test.ts
+@@ -5,6 +5,7 @@
+ import path from "node:path";
+ import {
+   FileLlmPreferenceStore,
++  chatEffortPreference,
+   getLlmPreferences,
+   validateLlmSelection,
+   LlmPreferenceError,
+@@ -377,3 +378,33 @@
+     await rm(directory, { recursive: true, force: true });
+   }
+ });
++
++test("chat effort edits retain account isolation and affect the next inference scope", async () => {
++  const directory = await mkdtemp(path.join(os.tmpdir(), "test-personal-effort-"));
++  const previous = { ...process.env };
++  try {
++    process.env.LLM_PREFERENCES_FILE = path.join(directory, "preferences.json");
++    process.env.GROWDESK_AI_API_KEY = "test_fake_key";
++    process.env.GROWDESK_ENABLED = "false";
++    delete process.env.GROWDESK_API_URL;
++    const store = new FileLlmPreferenceStore(process.env.LLM_PREFERENCES_FILE);
++    const a = "test_personal_a", b = "test_personal_b";
++    for (const reasoningEffort of ["low", "medium", "high", "xhigh", "max", null]) {
++      assert.deepEqual(await chatEffortPreference(a, undefined, { reasoningEffort }), { reasoningEffort });
++      assert.deepEqual(await chatEffortPreference(a), { reasoningEffort });
++      assert.equal(await withLlmFeature(a, "chat", undefined, () => getCurrentLlmFeatureScope()?.effort), reasoningEffort ?? "xhigh");
++      assert.deepEqual(await chatEffortPreference(b), { reasoningEffort: null });
++    }
++    for (const body of [null, {}, { reasoningEffort: "none" }, { reasoningEffort: "low", userId: b },
++      { reasoningEffort: "max", modelId: "test_other" }, { reasoningEffort: "low", feature: "tips" }]) {
++      await assert.rejects(chatEffortPreference(a, undefined, body), { code: "invalid_effort" });
++    }
++    await store.set(b, { feature: "chat", source: "chatgpt", profileId: "test_plan", modelId: "test_model" });
++    await assert.rejects(chatEffortPreference(b, undefined, { reasoningEffort: "low" }), { code: "llm_effort_unavailable" });
++  } finally {
++    for (const key of ["LLM_PREFERENCES_FILE", "GROWDESK_AI_API_KEY", "GROWDESK_ENABLED", "GROWDESK_API_URL"]) {
++      if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key];
++    }
++    await rm(directory, { recursive: true, force: true });
++  }
++});
+diff --git a/tests/unit/settings-navigation.test.mjs b/tests/unit/settings-navigation.test.mjs
+--- a/tests/unit/settings-navigation.test.mjs
++++ b/tests/unit/settings-navigation.test.mjs
+@@ -79,7 +79,7 @@
+   );
+ }
+ 
+-test("desktop and mobile navigation expose a direct, active Settings link only for the configured account", async () => {
++test("desktop and mobile navigation expose a direct, active Settings link for signed-in accounts", async () => {
+   const entry = `
+     import React from "react";
+     import { createRoot } from "react-dom/client";
+@@ -267,10 +267,10 @@
+         );
+         await page.goto(baseUrl + "/?regular=1");
+         await visibleNav.waitFor();
+-        assert.equal(await page.locator('a[href="/settings"]').count(), 0);
++        assert.equal(await visibleNav.locator('a[href="/settings"]').count(), 1);
+         if (scenario.kind === "mobile") {
+           assert.deepEqual(await visibleNav.locator("a").evaluateAll(links => links.map(link => link.pathname)),
+-            ["/", "/growth", "/food", "/health/vaccines"]);
++            ["/", "/growth", "/food", "/health/vaccines", "/settings"]);
+           assert.ok(await visibleNav.locator("button").isVisible());
+         } else {
+           assert.ok(await visibleNav.locator('a[href="/family"]').isVisible());

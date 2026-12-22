@@ -1,0 +1,251 @@
+diff --git a/app/api/nutrition/products/route.ts b/app/api/nutrition/products/route.ts
+index 59bc4a67..f7272dcd 100644
+--- a/app/api/nutrition/products/route.ts
++++ b/app/api/nutrition/products/route.ts
+@@ -1,7 +1,7 @@
+ import { NextResponse } from "next/server";
+ import { requireAuth, requireBaby, getActiveBaby } from "@/lib/api-helpers";
+ import { prisma } from "@/lib/prisma";
+-import { PRESET_FORMULA_PRODUCTS, PRESET_SUPPLEMENT_PRODUCTS } from "@/lib/nutrition/presets";
++import { hasMissingFormulaLabel, FORMULA_LABEL_TEMPLATES, PRESET_FORMULA_PRODUCTS, PRESET_SUPPLEMENT_PRODUCTS } from "@/lib/nutrition/presets";
+ import type { FormulaProduct, SupplementProduct, NutrientsMap } from "@/types/nutrition";
+ import { GROWDESK_CONFIG } from "@/lib/config";
+ import { resolveBffSession } from "@/lib/growdesk/session";
+@@ -66,6 +66,7 @@ export async function GET(request: Request) {
+           supplements: [],
+           presets: {
+             formulas: PRESET_FORMULA_PRODUCTS,
++            formulaTemplates: FORMULA_LABEL_TEMPLATES,
+             supplements: PRESET_SUPPLEMENT_PRODUCTS,
+           },
+         });
+@@ -137,6 +138,7 @@ export async function GET(request: Request) {
+         supplements,
+         presets: {
+           formulas: PRESET_FORMULA_PRODUCTS,
++          formulaTemplates: FORMULA_LABEL_TEMPLATES,
+           supplements: PRESET_SUPPLEMENT_PRODUCTS,
+         },
+       });
+@@ -155,6 +157,7 @@ export async function GET(request: Request) {
+         supplements: [],
+         presets: {
+           formulas: PRESET_FORMULA_PRODUCTS,
++          formulaTemplates: FORMULA_LABEL_TEMPLATES,
+           supplements: PRESET_SUPPLEMENT_PRODUCTS,
+         },
+       });
+@@ -217,6 +220,7 @@ export async function GET(request: Request) {
+       supplements,
+       presets: {
+         formulas: PRESET_FORMULA_PRODUCTS,
++        formulaTemplates: FORMULA_LABEL_TEMPLATES,
+         supplements: PRESET_SUPPLEMENT_PRODUCTS,
+       },
+     });
+@@ -254,6 +258,9 @@ export async function POST(request: Request) {
+       const { type = "formula" } = body;
+ 
+       if (type === "formula") {
++        if (hasMissingFormulaLabel(body)) {
++          return NextResponse.json({ error: "请按罐身填写每平勺克重与加水量" }, { status: 400 });
++        }
+         let payload: Record<string, unknown>;
+         try {
+           payload = toGrowDeskFormulaCreatePayload(body);
+@@ -371,6 +378,9 @@ export async function POST(request: Request) {
+     const { type = "formula" } = body;
+ 
+     if (type === "formula") {
++      if (hasMissingFormulaLabel(body)) {
++        return NextResponse.json({ error: "请按罐身填写每平勺克重与加水量" }, { status: 400 });
++      }
+       const {
+         name,
+         brand,
+diff --git a/components/nutrition/ProductCatalogModal.tsx b/components/nutrition/ProductCatalogModal.tsx
+index 4909ee7b..df25026b 100644
+--- a/components/nutrition/ProductCatalogModal.tsx
++++ b/components/nutrition/ProductCatalogModal.tsx
+@@ -1,4 +1,5 @@
+ "use client";
++import { FormulaLabelCard } from "./FormulaLabelCard";
+ import { LlmModelLabel } from "@/components/ui/LlmModelLabel";
+ 
+ import { useState, useEffect, useCallback, useRef, useMemo } from "react";
+@@ -111,7 +112,10 @@ function ScopedProductCatalogModal({ isOpen, onClose, babyId, onUpdated }: Produ
+       if (generation !== readGeneration.current) return false;
+       setFormulas(products.formulas || []);
+       setSupplements(products.supplements || []);
+-      setPresets(products.presets || { formulas: [], supplements: [] });
++      setPresets({
++        formulas: [...(products.presets?.formulas || []), ...(products.presets?.formulaTemplates || [])],
++        supplements: products.presets?.supplements || [],
++      });
+       setSchedules(plans.schedules || []);
+       return true;
+     } catch (e) {
+@@ -743,7 +747,10 @@ function ScopedProductCatalogModal({ isOpen, onClose, babyId, onUpdated }: Produ
+ 
+                 {/* 预置列表 */}
+                 <div className="grid grid-cols-1 gap-1.5 pr-0.5">
+-                  {filteredPresetFormulas.map((p, idx) => (
++                  {filteredPresetFormulas.map((p, idx) => p.requiresLabel ? (
++                    <FormulaLabelCard key={p.name} template={p} onAdd={handleImportPresetFormula}
++                      added={formulas.some((f) => f.isActive !== false && f.name === p.name)} />
++                  ) : (
+                     <div
+                       key={idx}
+                       className="flex items-center justify-between p-2.5 rounded-2xl bg-white dark:bg-[#251D25] hover:bg-primary-light/30 border border-gray-200/80 dark:border-gray-800 transition-colors shadow-2xs"
+diff --git a/components/nutrition/QuickFormulaManageModalContent.tsx b/components/nutrition/QuickFormulaManageModalContent.tsx
+index 0c0cec8a..02a7ac00 100644
+--- a/components/nutrition/QuickFormulaManageModalContent.tsx
++++ b/components/nutrition/QuickFormulaManageModalContent.tsx
+@@ -1,4 +1,5 @@
+ "use client";
++import { FormulaLabelCard } from "./FormulaLabelCard";
+ 
+ import { useNutritionFetch } from "@/lib/hooks/useNutritionFetch";
+ 
+@@ -70,7 +71,7 @@ export function QuickFormulaManageModal({
+       if (res.ok) {
+         const data = await res.json();
+         setFormulas(data.formulas || []);
+-        setPresets(data.presets?.formulas || []);
++        setPresets([...(data.presets?.formulas || []), ...(data.presets?.formulaTemplates || [])]);
+         // 如果当前没有任何活跃奶粉，默认引导到预置库
+         const activeList = (data.formulas || []).filter((f: any) => f.isActive !== false);
+         if (activeList.length === 0) {
+@@ -553,6 +554,9 @@ export function QuickFormulaManageModal({
+                   const alreadyAdded = activeFormulas.some(
+                     (f) => f.name.trim().toLowerCase() === preset.name.trim().toLowerCase()
+                   );
++                  if (preset.requiresLabel) {
++                    return <FormulaLabelCard key={preset.name} template={preset} added={alreadyAdded} onAdd={handleAddPreset} />;
++                  }
+                   const isAdding = actionLoadingId === preset.name;
+ 
+                   return (
+diff --git a/lib/nutrition/presets.ts b/lib/nutrition/presets.ts
+index 20037ae8..baad5726 100644
+--- a/lib/nutrition/presets.ts
++++ b/lib/nutrition/presets.ts
+@@ -1,5 +1,32 @@
+ import type { FormulaProduct, SupplementProduct } from "@/types/nutrition";
+ 
++// 同系列不同版本的冲调说明和营养成分可能不同，不能沿用普通星飞帆的数据。
++export const FORMULA_LABEL_TEMPLATES = [1, 2, 3].map((stage) => ({
++  name: `飞鹤星飞帆卓睿 ${stage}段`,
++  brand: "飞鹤/Feihe",
++  stage,
++  requiresLabel: true as const,
++}));
++
++export function completeFormulaLabel(
++  template: typeof FORMULA_LABEL_TEMPLATES[number], grams: string, water: string,
++) {
++  if (![grams, water].every((v) => /^\d+(\.\d+)?$/.test(v) && Number.isFinite(Number(v)) && Number(v) > 0)) return null;
++  const { name, brand, stage } = template;
++  // 与 GrowDesk 兼容层的每毫升加水量折算一致。
++  const reconstitutionRatio = Number((Number(grams) / Number(water)).toFixed(4));
++  if (!Number.isFinite(reconstitutionRatio) || reconstitutionRatio <= 0) return null;
++  return {
++    name, brand, stage, reconstitutionRatio, scoopWeightG: Number(grams), waterPerScoopMl: Number(water),
++    nutrients: {}, notes: "冲调数据按罐身填写，未录入营养成分",
++  };
++}
++
++export function hasMissingFormulaLabel(body: Record<string, unknown>) {
++  const template = FORMULA_LABEL_TEMPLATES.find((t) => t.name === String(body.name).trim());
++  return !!template && !completeFormulaLabel(template, String(body.scoopWeightG), String(body.waterPerScoopMl));
++}
++
+ /**
+  * 预置配方奶粉产品库 (Presets)
+  * 涵盖中国市场及海淘主流：爱他美德版、澳版、新加坡版、国行新国标版各段位，以及主流母婴奶粉
+diff --git a/components/nutrition/FormulaLabelCard.tsx b/components/nutrition/FormulaLabelCard.tsx
+new file mode 100644
+index 00000000..7995e0ed
+--- /dev/null
++++ b/components/nutrition/FormulaLabelCard.tsx
+@@ -0,0 +1,42 @@
++import { useState } from "react";
++import { completeFormulaLabel, type FORMULA_LABEL_TEMPLATES } from "@/lib/nutrition/presets";
++
++export function FormulaLabelCard({ template, added, onAdd }: {
++  template: typeof FORMULA_LABEL_TEMPLATES[number];
++  added: boolean;
++  onAdd: (product: NonNullable<ReturnType<typeof completeFormulaLabel>>) => Promise<void>;
++}) {
++  const [grams, setGrams] = useState("");
++  const [water, setWater] = useState("");
++  const [saving, setSaving] = useState(false);
++  const product = completeFormulaLabel(template, grams, water);
++  return (
++    <div className="rounded-2xl border border-divider p-3 text-xs text-text-primary">
++      <div className="flex items-center justify-between gap-2">
++        <strong>{template.name}</strong>
++        <button type="button" className="rounded-xl bg-primary px-3 py-1.5 text-white disabled:opacity-50"
++          disabled={added || saving || !product}
++          onClick={async () => {
++            if (!product || saving || added) return;
++            setSaving(true);
++            try { await onAdd(product); } finally { setSaving(false); }
++          }}>
++          {added ? "已添加" : saving ? "添加中…" : "添加"}
++        </button>
++      </div>
++      {!added && <>
++        <p className="my-2 text-text-secondary">请按本罐说明填写。未录入营养成分，不计入营养摄入统计。</p>
++        <div className="grid grid-cols-2 gap-2">
++          <label>每平勺克重 (g)
++            <input className="mt-1 w-full rounded-lg border border-divider bg-transparent p-2"
++              inputMode="decimal" value={grams} onChange={(e) => setGrams(e.target.value)} />
++          </label>
++          <label>每勺加水量 (ml)
++            <input className="mt-1 w-full rounded-lg border border-divider bg-transparent p-2"
++              inputMode="decimal" value={water} onChange={(e) => setWater(e.target.value)} />
++          </label>
++        </div>
++      </>}
++    </div>
++  );
++}
+diff --git a/tests/unit/feihe-label.test.ts b/tests/unit/feihe-label.test.ts
+new file mode 100644
+index 00000000..f444b0e8
+--- /dev/null
++++ b/tests/unit/feihe-label.test.ts
+@@ -0,0 +1,32 @@
++import test from "node:test";
++import assert from "node:assert/strict";
++import { FORMULA_LABEL_TEMPLATES, completeFormulaLabel, hasMissingFormulaLabel } from "@/lib/nutrition/presets";
++import { findMatchingFormulaPreset, fromGrowDeskFormulaProduct, toGrowDeskFormulaCreatePayload } from "@/lib/growdesk/nutrition-compat";
++import { getFormulaNutrientsForAmount } from "@/lib/nutrition/engine";
++
++for (const stage of [1, 2, 3]) {
++  test(`卓睿 ${stage} 段必须按罐身填写，不能沿用普通星飞帆或默认营养`, () => {
++    const template = FORMULA_LABEL_TEMPLATES.find(t => t.name === `飞鹤星飞帆卓睿 ${stage}段`)!;
++    assert.equal(template.stage, stage);
++    assert.equal(findMatchingFormulaPreset(template.brand, template.name), undefined);
++    assert.ok(hasMissingFormulaLabel(template));
++    for (const invalid of ["", "0", "-1", "Infinity", "NaN", "1e4"]) {
++      assert.equal(completeFormulaLabel(template, invalid, "27"), null);
++      assert.equal(completeFormulaLabel(template, "3.9", invalid), null);
++    }
++    // Synthetic fixtures only.
++    const product = completeFormulaLabel(template, "3.9", "27")!;
++    assert.equal(hasMissingFormulaLabel(product), false);
++    const payload = toGrowDeskFormulaCreatePayload(product);
++    const wire = { name: template.name, brand: template.brand, stage: String(stage), scoopGrams: "3.9", waterMlPerScoop: "27" };
++    assert.deepEqual(payload, wire);
++    for (const customNutrients of [undefined, {}]) {
++      const restored = fromGrowDeskFormulaProduct({
++        ...wire, id: "test_formula", familyId: "test_family", isArchived: false, createdAt: "", updatedAt: "",
++      }, { customNutrients });
++      assert.equal(restored.reconstitutionRatio, product.reconstitutionRatio);
++      assert.deepEqual(restored.nutrients, {});
++      assert.deepEqual(getFormulaNutrientsForAmount(100, restored), {});
++    }
++  });
++}
