@@ -1,5 +1,32 @@
 import type { FormulaProduct, SupplementProduct } from "@/types/nutrition";
 
+// 同系列不同版本的冲调说明和营养成分可能不同，不能沿用普通星飞帆的数据。
+export const FORMULA_LABEL_TEMPLATES = [1, 2, 3].map((stage) => ({
+  name: `飞鹤星飞帆卓睿 ${stage}段`,
+  brand: "飞鹤/Feihe",
+  stage,
+  requiresLabel: true as const,
+}));
+
+export function completeFormulaLabel(
+  template: typeof FORMULA_LABEL_TEMPLATES[number], grams: string, water: string,
+) {
+  if (![grams, water].every((v) => /^\d+(\.\d+)?$/.test(v) && Number.isFinite(Number(v)) && Number(v) > 0)) return null;
+  const { name, brand, stage } = template;
+  // 与 GrowDesk 兼容层的每毫升加水量折算一致。
+  const reconstitutionRatio = Number((Number(grams) / Number(water)).toFixed(4));
+  if (!Number.isFinite(reconstitutionRatio) || reconstitutionRatio <= 0) return null;
+  return {
+    name, brand, stage, reconstitutionRatio, scoopWeightG: Number(grams), waterPerScoopMl: Number(water),
+    nutrients: {}, notes: "冲调数据按罐身填写，未录入营养成分",
+  };
+}
+
+export function hasMissingFormulaLabel(body: Record<string, unknown>) {
+  const template = FORMULA_LABEL_TEMPLATES.find((t) => t.name === String(body.name).trim());
+  return !!template && !completeFormulaLabel(template, String(body.scoopWeightG), String(body.waterPerScoopMl));
+}
+
 /**
  * 预置配方奶粉产品库 (Presets)
  * 涵盖中国市场及海淘主流：爱他美德版、澳版、新加坡版、国行新国标版各段位，以及主流母婴奶粉

@@ -1,6 +1,6 @@
 "use client";
 
-import { useModelSettingsAccess } from "@/components/ui/modelSettingsAccess";
+import { useBabyStore } from "@/stores/useBabyStore";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Home, TrendingUp, UtensilsCrossed, ShieldCheck, Sparkles, Settings } from "lucide-react";
@@ -19,7 +19,7 @@ const rightNavItems = [
 
 export function BottomNav() {
   const pathname = usePathname();
-  const showSettings = useModelSettingsAccess();
+  const showSettings = useBabyStore((state) => !state.authLoading && Boolean(state.user));
 
   const isActive = (path: string) => {
     if (path === "/") return pathname === "/" || pathname === "/today";

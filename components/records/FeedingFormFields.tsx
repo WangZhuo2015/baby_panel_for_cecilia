@@ -513,8 +513,8 @@ export function FeedingForm({
       <CuteCard className="p-4 space-y-3">
         <FormSection title="记录时间">
           <CuteInput type="date" value={date} onChange={e => { setDate(e.target.value); setIsNow(false); }} />
-          <div className="flex items-center gap-2">
-            <div className="flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="min-w-0 flex-[1_1_9rem]">
               <CuteInput
                 type="time"
                 value={time}

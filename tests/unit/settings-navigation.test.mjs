@@ -79,7 +79,7 @@ function findChromiumExecutable() {
   );
 }
 
-test("desktop and mobile navigation expose a direct, active Settings link only for the configured account", async () => {
+test("desktop and mobile navigation expose a direct, active Settings link for signed-in accounts", async () => {
   const entry = `
     import React from "react";
     import { createRoot } from "react-dom/client";
@@ -267,10 +267,10 @@ test("desktop and mobile navigation expose a direct, active Settings link only f
         );
         await page.goto(baseUrl + "/?regular=1");
         await visibleNav.waitFor();
-        assert.equal(await page.locator('a[href="/settings"]').count(), 0);
+        assert.equal(await visibleNav.locator('a[href="/settings"]').count(), 1);
         if (scenario.kind === "mobile") {
           assert.deepEqual(await visibleNav.locator("a").evaluateAll(links => links.map(link => link.pathname)),
-            ["/", "/growth", "/food", "/health/vaccines"]);
+            ["/", "/growth", "/food", "/health/vaccines", "/settings"]);
           assert.ok(await visibleNav.locator("button").isVisible());
         } else {
           assert.ok(await visibleNav.locator('a[href="/family"]').isVisible());

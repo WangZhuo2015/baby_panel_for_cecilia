@@ -154,3 +154,14 @@ test("non-admin preferences requests cannot load profiles or save, even with for
   assert.equal(write.status, 403);
   assert.deepEqual(calls, [["bff"], ["csrf"], ["bff"]]);
 });
+
+test("chat effort scope rejects stale account after a session switch", async () => {
+  const { route, calls } = preferencesRoute({ username: "test_other" });
+  const url = "https://test.invalid/api/ai/preferences?scope=chat-effort";
+  const headers = { "x-expected-user": "test_previous_user", "content-type": "application/json" };
+  assert.equal((await route.GET(new Request(url, { headers }))).status, 409);
+  assert.equal((await route.PUT(new Request(url, {
+    method: "PUT", headers, body: JSON.stringify({ reasoningEffort: "max" }),
+  }))).status, 409);
+  assert.deepEqual(calls, [["bff"], ["csrf"], ["bff"]]);
+});

@@ -1,8 +1,9 @@
 "use client";
+import { FormulaLabelCard } from "./FormulaLabelCard";
 
 import { useNutritionFetch } from "@/lib/hooks/useNutritionFetch";
 
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
   X,
   Plus,
@@ -62,33 +63,37 @@ export function QuickFormulaManageModal({
   const [submittingCustom, setSubmittingCustom] = useState(false);
 
   // 加载家庭奶粉列表与预置库
+  const loadGeneration = useRef(0);
   const loadData = useCallback(async () => {
+    const generation = ++loadGeneration.current;
     try {
       setLoading(true);
       setError(null);
       const res = await nutritionFetch("/api/nutrition/products?type=formula&includeInactive=true");
       if (res.ok) {
         const data = await res.json();
+        if (generation !== loadGeneration.current) return;
         setFormulas(data.formulas || []);
-        setPresets(data.presets?.formulas || []);
+        setPresets([...(data.presets?.formulas || []), ...(data.presets?.formulaTemplates || [])]);
         // 如果当前没有任何活跃奶粉，默认引导到预置库
         const activeList = (data.formulas || []).filter((f: any) => f.isActive !== false);
         if (activeList.length === 0) {
           setActiveTab("presets");
         }
-      } else {
+      } else if (generation === loadGeneration.current) {
         setError("获取奶粉产品库失败");
       }
     } catch {
-      setError("网络异常，无法获取奶粉信息");
+      if (generation === loadGeneration.current) setError("网络异常，无法获取奶粉信息");
     } finally {
-      setLoading(false);
+      if (generation === loadGeneration.current) setLoading(false);
     }
   }, [nutritionFetch]);
 
   useEffect(() => {
     if (isOpen) {
-      loadData();
+      void loadData();
+      return () => { loadGeneration.current++; };
     }
   }, [isOpen, loadData]);
 
@@ -553,6 +558,9 @@ export function QuickFormulaManageModal({
                   const alreadyAdded = activeFormulas.some(
                     (f) => f.name.trim().toLowerCase() === preset.name.trim().toLowerCase()
                   );
+                  if (preset.requiresLabel) {
+                    return <FormulaLabelCard key={preset.name} template={preset} added={alreadyAdded} onAdd={handleAddPreset} />;
+                  }
                   const isAdding = actionLoadingId === preset.name;
 
                   return (

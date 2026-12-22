@@ -134,8 +134,13 @@ test("旧日期和同日刷新晚到都不能覆盖，新回执与轮询按 ID �
   await submit;
   assert.deepEqual(state.feedingRecords.map((r: any) => r.id), ["test_new", "test_old"]);
   Object.assign(state, { baby: null, selectedBabyId: null });
+  await state.fetchBaby(true);
+  assert.equal(pending.length, 4, "未选宝宝时不得向默认宝宝接口发请求");
+  assert.equal(state.baby, null);
+  state.selectedBabyId = babyId;
   const load = state.fetchBaby(true);
-  pending[4](Response.json({ id: "test_baby_other", familyId: "test_family_other" }));
+  assert.equal(pending.length, 5);
+  pending[4](Response.json({ id: babyId, familyId: "test_family_other" }));
   await load;
   assert.equal(state.baby, null);
 });

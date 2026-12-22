@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   FileLlmPreferenceStore,
+  chatEffortPreference,
   getLlmPreferences,
   validateLlmSelection,
   LlmPreferenceError,
@@ -374,6 +375,36 @@ test("shared mode uses only the authenticated GrowDesk preference endpoint and n
     else process.env.GROWDESK_API_URL = prior.apiUrl;
     if (prior.preferencePath === undefined) delete process.env.LLM_PREFERENCES_FILE;
     else process.env.LLM_PREFERENCES_FILE = prior.preferencePath;
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("chat effort edits retain account isolation and affect the next inference scope", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "test-personal-effort-"));
+  const previous = { ...process.env };
+  try {
+    process.env.LLM_PREFERENCES_FILE = path.join(directory, "preferences.json");
+    process.env.GROWDESK_AI_API_KEY = "test_fake_key";
+    process.env.GROWDESK_ENABLED = "false";
+    delete process.env.GROWDESK_API_URL;
+    const store = new FileLlmPreferenceStore(process.env.LLM_PREFERENCES_FILE);
+    const a = "test_personal_a", b = "test_personal_b";
+    for (const reasoningEffort of ["low", "medium", "high", "xhigh", "max", null]) {
+      assert.deepEqual(await chatEffortPreference(a, undefined, { reasoningEffort }), { reasoningEffort });
+      assert.deepEqual(await chatEffortPreference(a), { reasoningEffort });
+      assert.equal(await withLlmFeature(a, "chat", undefined, () => getCurrentLlmFeatureScope()?.effort), reasoningEffort ?? "xhigh");
+      assert.deepEqual(await chatEffortPreference(b), { reasoningEffort: null });
+    }
+    for (const body of [null, {}, { reasoningEffort: "none" }, { reasoningEffort: "low", userId: b },
+      { reasoningEffort: "max", modelId: "test_other" }, { reasoningEffort: "low", feature: "tips" }]) {
+      await assert.rejects(chatEffortPreference(a, undefined, body), { code: "invalid_effort" });
+    }
+    await store.set(b, { feature: "chat", source: "chatgpt", profileId: "test_plan", modelId: "test_model" });
+    await assert.rejects(chatEffortPreference(b, undefined, { reasoningEffort: "low" }), { code: "llm_effort_unavailable" });
+  } finally {
+    for (const key of ["LLM_PREFERENCES_FILE", "GROWDESK_AI_API_KEY", "GROWDESK_ENABLED", "GROWDESK_API_URL"]) {
+      if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key];
+    }
     await rm(directory, { recursive: true, force: true });
   }
 });

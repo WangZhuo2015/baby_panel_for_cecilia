@@ -57,6 +57,20 @@ export function requireWriteData<T>(response: BridgeResult<T>, message: string):
   return response.data;
 }
 
+// The native Go snapshot API uses id, while older adapters return deletedId.
+export function requireDeleteReceipt(response: BridgeResult<unknown>, type: string, targetId: string) {
+  const data = requireWriteData(response, `Failed to delete ${type} record`) as Record<string, unknown>;
+  const legacy = data.deletedId === targetId;
+  const native = data.id === targetId && data.success === true && data.deleted === true
+    && data.entityType === type && typeof data.snapshotId === "string" && data.snapshotId.trim() !== "";
+  if ((!legacy && !native) || (data.deletedId !== undefined && !legacy)
+      || (data.id !== undefined && data.id !== targetId)
+      || (data.entityType !== undefined && data.entityType !== type)
+      || data.success === false || data.deleted === false) {
+    throw new BridgeError(502, "UPSTREAM_INVALID_RESPONSE", "删除回执不匹配，请刷新核对");
+  }
+}
+
 // A delete by date means the latest record on that day. Calendar fields on
 // food and health records are already local dates, unlike event instants.
 export async function latestRecordOnDate(fetchApi: BridgeFetch, token: string, babyId: string, kind: string, date: string) {

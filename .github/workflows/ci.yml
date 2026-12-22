@@ -102,3 +102,22 @@ jobs:
             assert.ok(build.buildId);
             console.log(JSON.stringify(build));
           '
+
+  sleep-webkit:
+    name: Sleep form and timeline (mobile WebKit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.14.1
+          cache: npm
+      - run: cp .env.test.example .env.test
+      - run: npm ci
+      - run: DATABASE_URL=file:./dev_test.db npx prisma generate
+      - run: npx playwright install --with-deps webkit
+      - run: npm run test:sleep

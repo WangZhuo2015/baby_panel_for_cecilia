@@ -1,3 +1,4 @@
+import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getLocalDayUtcRange, isValidDateStr, getLocalDateStr, getLocalTimeStr, addDays, formatIsoToLocalTime } from "@/lib/date";
 import { calculateCorrectedAge } from "@/lib/age";
@@ -270,6 +271,31 @@ export function validateFeedingStrict(input: { type?: unknown; amountMl?: unknow
   }
 }
 
+async function checkSleepWindow(
+  tx: Prisma.TransactionClient, babyId: string, startTime: string, endTime: string, excludeId?: string,
+) {
+  const conflict = await tx.sleepRecord.count({
+    where: {
+      babyId, startTime: { lt: endTime }, endTime: { gt: startTime },
+      ...(excludeId ? { id: { not: excludeId } } : {}),
+    },
+  });
+  if (conflict) throw new ValidationError("睡眠时间与已有记录重叠，请核对入睡和醒来时间");
+}
+
+function insertSleep(data: Prisma.SleepRecordUncheckedCreateInput, clientId: string | null) {
+  return prisma.$transaction(async (tx) => {
+    if (clientId) {
+      const previous = await tx.sleepRecord.findUnique({
+        where: { babyId_clientId: { babyId: data.babyId, clientId } },
+      });
+      if (previous) return previous;
+    }
+    await checkSleepWindow(tx, data.babyId, data.startTime, data.endTime);
+    return tx.sleepRecord.create({ data: { ...data, clientId } });
+  });
+}
+
 export async function createSleep(ctx: RecordContext, input: CreateSleepInput) {
   const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
   let start = input.startTime?.trim() || "";
@@ -307,8 +333,7 @@ export async function createSleep(ctx: RecordContext, input: CreateSleepInput) {
         nightWakingCount: typeof input.nightWakingCount === "number" && input.nightWakingCount >= 0 ? Math.floor(input.nightWakingCount) : 0,
         notes: input.notes?.trim() || null,
       };
-      if (clientId) return prisma.sleepRecord.upsert({ where: { babyId_clientId: { babyId: ctx.babyId, clientId } }, create: { ...data, clientId }, update: {} });
-      return prisma.sleepRecord.create({ data });
+      return insertSleep(data, clientId);
     }
     throw new ValidationError("startTime/endTime 必须为 HH:MM 或 ISO 8601 时间");
   }
@@ -335,16 +360,7 @@ export async function createSleep(ctx: RecordContext, input: CreateSleepInput) {
     nightWakingCount: typeof input.nightWakingCount === "number" && input.nightWakingCount >= 0 ? Math.floor(input.nightWakingCount) : 0,
     notes: input.notes?.trim() || null,
   };
-  let record: any;
-  if (clientId) {
-    record = await prisma.sleepRecord.upsert({
-      where: { babyId_clientId: { babyId: ctx.babyId, clientId } },
-      create: { ...data, clientId },
-      update: {},
-    });
-  } else {
-    record = await prisma.sleepRecord.create({ data });
-  }
+  const record = await insertSleep(data, clientId);
   const sleepDesc = `${input.type === "night" ? "夜觉" : "小睡"} · ${start} ~ ${end}`;
   void triggerFamilyPush(ctx, "记录了睡眠 😴", sleepDesc, "/records/sleep");
   return record;
@@ -942,35 +958,38 @@ export async function updateFeeding(ctx: RecordContext, id: string, patch: Recor
 }
 
 export async function updateSleep(ctx: RecordContext, id: string, patch: Record<string, unknown>) {
-  const record = await prisma.sleepRecord.findUnique({ where: { id } });
-  if (!record) throw new NotFoundError("未找到指定的睡眠记录");
-  if (record.babyId !== ctx.babyId) throw new ForbiddenError();
-  const trimmedStart = String((patch.startTime ?? record.startTime) as string).trim();
-  const trimmedEnd = String((patch.endTime ?? record.endTime) as string).trim();
-  const timeRegex = /^([01]\d|2[0-3]):[0-5]\d$/;
-  let finalStartIso: string; let finalEndIso: string;
-  if (timeRegex.test(trimmedStart) && timeRegex.test(trimmedEnd)) {
-    const targetDate = patch.date && isValidDateStr(String(patch.date)) ? String(patch.date) : getLocalDateStr(new Date(record.startTime));
-    const startMs = new Date(`${targetDate}T${trimmedStart.padStart(5,"0")}:00+08:00`).getTime();
-    let endMs = new Date(`${targetDate}T${trimmedEnd.padStart(5,"0")}:00+08:00`).getTime();
-    if (endMs <= startMs) endMs += 24*60*60*1000;
-    finalStartIso = new Date(startMs).toISOString();
-    finalEndIso = new Date(endMs).toISOString();
-  } else {
-    const startMs = new Date(trimmedStart).getTime();
-    const endMs = new Date(trimmedEnd).getTime();
-    if (Number.isNaN(startMs)||Number.isNaN(endMs)) throw new ValidationError("时间格式不正确");
-    finalStartIso = new Date(startMs).toISOString();
-    finalEndIso = new Date(endMs).toISOString();
-  }
-  const durationMs = new Date(finalEndIso).getTime() - new Date(finalStartIso).getTime();
-  if (durationMs <= 0) throw new ValidationError("入睡与醒来时间不能相同");
-  if (durationMs > 20*60*60*1000) throw new ValidationError("单次睡眠时长不能超过 20 小时");
-  const sleepType = patch.type !== undefined ? (patch.type === "night" ? "night" : "day") : record.type;
-  const wakingCount = patch.nightWakingCount !== undefined ? (typeof patch.nightWakingCount === "number" && (patch.nightWakingCount as number) >=0 ? Math.floor(patch.nightWakingCount as number) : 0) : record.nightWakingCount;
-  const notes = patch.notes !== undefined ? (patch.notes ? String(patch.notes).trim() : null) : record.notes;
-  if (notes !== null && String(notes).length > 1000) throw new ValidationError("notes 不能超过 1000 个字符");
-  const updated = await prisma.sleepRecord.update({ where: { id }, data: { startTime: finalStartIso, endTime: finalEndIso, type: sleepType, nightWakingCount: wakingCount, notes } });
+  const updated = await prisma.$transaction(async (tx) => {
+    const record = await tx.sleepRecord.findUnique({ where: { id } });
+    if (!record) throw new NotFoundError("未找到指定的睡眠记录");
+    if (record.babyId !== ctx.babyId) throw new ForbiddenError();
+    const trimmedStart = String((patch.startTime ?? record.startTime) as string).trim();
+    const trimmedEnd = String((patch.endTime ?? record.endTime) as string).trim();
+    const timeRegex = /^([01]\d|2[0-3]):[0-5]\d$/;
+    let finalStartIso: string; let finalEndIso: string;
+    if (timeRegex.test(trimmedStart) && timeRegex.test(trimmedEnd)) {
+      const targetDate = patch.date && isValidDateStr(String(patch.date)) ? String(patch.date) : getLocalDateStr(new Date(record.startTime));
+      const startMs = new Date(`${targetDate}T${trimmedStart.padStart(5,"0")}:00+08:00`).getTime();
+      let endMs = new Date(`${targetDate}T${trimmedEnd.padStart(5,"0")}:00+08:00`).getTime();
+      if (endMs <= startMs) endMs += 24*60*60*1000;
+      finalStartIso = new Date(startMs).toISOString();
+      finalEndIso = new Date(endMs).toISOString();
+    } else {
+      const startMs = new Date(trimmedStart).getTime();
+      const endMs = new Date(trimmedEnd).getTime();
+      if (Number.isNaN(startMs)||Number.isNaN(endMs)) throw new ValidationError("时间格式不正确");
+      finalStartIso = new Date(startMs).toISOString();
+      finalEndIso = new Date(endMs).toISOString();
+    }
+    const durationMs = new Date(finalEndIso).getTime() - new Date(finalStartIso).getTime();
+    if (durationMs <= 0) throw new ValidationError("入睡与醒来时间不能相同");
+    if (durationMs > 20*60*60*1000) throw new ValidationError("单次睡眠时长不能超过 20 小时");
+    const sleepType = patch.type !== undefined ? (patch.type === "night" ? "night" : "day") : record.type;
+    const wakingCount = patch.nightWakingCount !== undefined ? (typeof patch.nightWakingCount === "number" && (patch.nightWakingCount as number) >=0 ? Math.floor(patch.nightWakingCount as number) : 0) : record.nightWakingCount;
+    const notes = patch.notes !== undefined ? (patch.notes ? String(patch.notes).trim() : null) : record.notes;
+    if (notes !== null && String(notes).length > 1000) throw new ValidationError("notes 不能超过 1000 个字符");
+    await checkSleepWindow(tx, ctx.babyId, finalStartIso, finalEndIso, id);
+    return tx.sleepRecord.update({ where: { id }, data: { startTime: finalStartIso, endTime: finalEndIso, type: sleepType, nightWakingCount: wakingCount, notes } });
+  });
   void triggerFamilyPush(ctx, "修改了睡眠记录 ✏️", "修正了睡眠时间", "/records/sleep");
   return updated;
 }

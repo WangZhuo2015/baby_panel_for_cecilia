@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState } from "react";
+import { NapDateDialog } from "@/components/records/NapDateDialog";
+import React, { useState, useRef } from "react";
 import {
   CheckCircle2,
   Hospital,
@@ -122,6 +123,7 @@ export const AiActionCard: React.FC<AiActionCardProps> = ({ action: initialActio
   });
   const [isEditing, setIsEditing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const backdateDialog = useRef<HTMLDialogElement>(null);
   const [saved, setSaved] = useState(false);
 
   const [queued, setQueued] = useState(false);
@@ -582,8 +584,22 @@ export const AiActionCard: React.FC<AiActionCardProps> = ({ action: initialActio
         {notes && <p className="text-[10px] text-text-muted px-1">备注：{notes}</p>}
 
         </fieldset>
+        {interval && type !== "night" && (
+          <NapDateDialog backdateDialog={backdateDialog} date={cardData.date}
+            startTime={startT} endTime={endT} interval={interval}
+            disabled={saved || saving || queued}
+            onToday={() => setCardData({ ...cardData, date: getLocalDateStr() })}
+            onConfirm={handleConfirmSave}
+          />
+        )}
         <button
-          onClick={handleConfirmSave}
+          onClick={() => {
+            if (type !== "night" && cardData.date < getLocalDateStr()) {
+              backdateDialog.current?.showModal();
+              return;
+            }
+            void handleConfirmSave();
+          }}
           disabled={saved || saving || !ready}
           title={!ready ? "请检查入睡/醒来时间" : undefined}
           className={`w-full py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1 transition-all ${

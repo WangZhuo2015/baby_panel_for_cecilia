@@ -106,7 +106,7 @@ export const RecordDrawerHost: React.FC = () => {
     try {
       await addSleepRecord(data);
       await refreshAll();
-      showToast("睡眠记录已保存 🌙");
+      showToast(`已保存睡眠记录 · 入睡日期 ${data.date}`);
       handleClose();
     } catch (err: any) {
       if (err instanceof QueuedRecordError) handleClose();
