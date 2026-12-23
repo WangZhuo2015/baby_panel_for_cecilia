@@ -6,6 +6,7 @@ import { useState, useEffect, useRef } from "react";
 import {
   Moon,
   Sun,
+  ChevronDown,
   CheckCircle2,
   Minus,
   Plus,
@@ -91,11 +92,26 @@ export function SleepForm({
   const [liveEditTime, setLiveEditTime] = useState<string>("");
 
   // Manual Form State
-  // Only untouched fields follow the selected type. Explicit dates and timer
-  // timestamps must survive switching tabs, including historical edits.
-  const [selectedDate, setDate] = useState<string | null>(() =>
-    initialData?.startTime ? getLocalDateStr(new Date(initialData.startTime)) : null
-  );
+  // Only untouched times follow the sleep type. The start date stays selected.
+  const [sleepType, setSleepType] = useState<SleepType>(() => {
+    const rawType = initialData?.type ?? initialData?.sleepType;
+    if (rawType === "nap" || rawType === "day") return "day";
+    return "night";
+  });
+  const night = sleepType === "night";
+  const now = new Date();
+  const today = getLocalDateStr(now);
+  const [date, setDate] = useState(() => {
+    if (initialData?.startTime) return getLocalDateStr(new Date(initialData.startTime));
+    return !isEdit && night && getLocalTimeStr(now) < "12:00" ? addDays(today, -1) : today;
+  });
+  const [isDatePickerOpen, setIsDatePickerOpen] = useState(false);
+  const quickDates = [
+    { label: "今天", value: today },
+    { label: "昨天", value: addDays(today, -1) },
+    { label: "前天", value: addDays(today, -2) },
+  ];
+  const isQuickDate = quickDates.some((option) => option.value === date);
   const [enteredStart, setStartTime] = useState<string | null>(() =>
     initialData?.startTime ? formatIsoToLocalTime(initialData.startTime) : isEdit ? "" : null
   );
@@ -103,14 +119,6 @@ export function SleepForm({
     initialData?.endTime ? formatIsoToLocalTime(initialData.endTime) : isEdit ? "" : null
   );
 
-  const [sleepType, setSleepType] = useState<SleepType>(() => {
-    const rawType = initialData?.type ?? initialData?.sleepType;
-    if (rawType === "nap" || rawType === "day") return "day";
-    return "night";
-  });
-
-  const night = sleepType === "night";
-  const date = selectedDate ?? (night ? addDays(getLocalDateStr(), -1) : getLocalDateStr());
   const startTime = enteredStart ?? (night ? "21:30" : "");
   const endTime = enteredEnd ?? (night ? "07:00" : "");
 
@@ -278,7 +286,6 @@ export function SleepForm({
   const handleFormSubmit = async (confirmed = false) => {
     if (!interval || saving || !scope) return;
     if (!confirmed && !isEdit && !night && date < getLocalDateStr()) {
-      setDate(date);
       backdateDialog.current?.showModal();
       return;
     }
@@ -595,15 +602,65 @@ export function SleepForm({
           </div>
         </div>
 
-        <div>
-          <CuteInput label="入睡日期"
-            type="date"
-            value={date}
-            onChange={(e) => setDate(e.target.value)}
-          />
-          {interval && interval.endDate !== date && <p>次日醒来 · {interval.endDate}</p>}
+        <div role="group" aria-label="入睡日期" className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-x-2">
+            <span className="pl-1 text-sm font-medium text-text-secondary">入睡日期</span>
+            <button
+              type="button"
+              aria-expanded={isDatePickerOpen}
+              onClick={() => setIsDatePickerOpen(!isDatePickerOpen)}
+              className="flex min-h-10 items-center gap-1 px-1 text-sm font-medium text-text-primary btn-press"
+            >
+              其他日期
+              {!isQuickDate && <strong>{date || "请选择"}</strong>}
+              <ChevronDown size={16} className={isDatePickerOpen ? "rotate-180" : ""} />
+            </button>
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            {quickDates.map(({ label, value }) => {
+              const selected = date === value;
+              const [, month, day] = value.split("-");
+              return (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => {
+                    setDate(value);
+                    setIsDatePickerOpen(false);
+                  }}
+                  className={`rounded-2xl border py-2 text-sm transition-colors btn-press ${
+                    selected
+                      ? "border-primary bg-primary-light font-bold text-text-primary ring-1 ring-primary"
+                      : "border-divider text-text-secondary hover:bg-primary-light"
+                  }`}
+                >
+                  <span className="flex items-center justify-center gap-1">
+                    {selected && <CheckCircle2 size={14} />}
+                    {label}
+                  </span>
+                  <span className="block text-xs">{Number(month)}月{Number(day)}日</span>
+                </button>
+              );
+            })}
+          </div>
+          {isDatePickerOpen && (
+            <CuteInput
+              aria-label="入睡日期"
+              type="date"
+              value={date}
+              onChange={(e) => setDate(e.target.value)}
+            />
+          )}
+          {interval && interval.endDate !== date && (
+            <p className="text-xs text-text-secondary">
+              次日醒来 · {interval.endDate}
+              {date === today && "（昨晚入睡请选择“昨天”）"}
+            </p>
+          )}
           {(!startTime || !endTime) && <p className="mt-2 text-xs text-text-secondary">请填写入睡和醒来时间。</p>}
-          {startTime && endTime && !interval && <p role="alert">请核对入睡和醒来时间，时长须大于零且不超过 20 小时。</p>}
+          {!date && <p role="alert">请选择入睡日期。</p>}
+          {date && startTime && endTime && !interval && <p role="alert">请核对入睡和醒来时间，时长须大于零且不超过 20 小时。</p>}
         </div>
       </CuteCard>
 
